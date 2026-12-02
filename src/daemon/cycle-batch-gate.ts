@@ -1,6 +1,5 @@
 import { featureMapCaseId } from '../app-feature-check.js';
-// Concern: the loop's batch gate on main (GY-3119): one gate at a time beside the cycle, the
-// scheduled diagnostics beside it, both over the merge writer's trial container and git.
+// One main gate and scheduled diagnostics beside the cycle, using the merge writer's trial runner and git.
 import type { Work } from '../model.js';
 import { bootstrapGate, clearGateNote, gateFailedNamingNoTest, gateLimitMs, type DiagnosePort, gateOutcomeReason, gateRecordPath, mergeFilings, readGateRecord, runDiagnostics, runGate, writeGateRecord, type GatePorts, type GateRecord } from '../batch-gate.js';
 import { mainworksRepository } from '../scenarios.js';
@@ -31,20 +30,11 @@ import { createHash } from 'node:crypto';
 import { readTrialRunSpec, trialRunsDirectory, type TrialRunHandle } from '../merge-writer/trial-run.js';
 import { runFiles } from '../runner/pi.js';
 
-/**
- * What a diagnostics trial runs, as one digest: its unit proofs, its test files and its e2e cases.
- * A run with no e2e case (the full suite) keeps the digest its earlier runs were recorded with.
- */
+/** Diagnostics job identity; keep the historic digest for runs without e2e cases. */
 const trialInput = (proofs: readonly string[], files: readonly string[], e2e: readonly string[]) =>
   createHash('sha256').update(JSON.stringify(e2e.length ? [proofs, files, e2e] : [proofs, files])).digest('hex');
 
-/**
- * GY-3811: adopt an existing detached diagnostics run before starting another — first from
- * `diagnosticsTrials` regardless of which verified commit started it, then by scanning
- * `.graphyard/trial-runs` for an unfinished diagnostics run (no `exit` file, spec key
- * `batch-gate`, not the gate's own `inFlight` run), oldest first. GY-3974: a run is the same job when it holds
- * the same proofs and files, so each of the catalog's lanes on this machine adopts its own.
- */
+/** Adopt this diagnostics job from the record, then unfinished disk runs oldest first (GY-3811, GY-3974). */
 async function adoptDiagnosticsTrial(file: string, root: string, job: { proofs: readonly string[]; files: readonly string[]; e2e: readonly string[] },
   adopt: NonNullable<MergeWriterReads['adoptTrialRun']>): Promise<{ handle: TrialRunHandle; commit: string; fromDisk: boolean } | null> {
   const latest = readGateRecord(file), input = trialInput(job.proofs, job.files, job.e2e);
@@ -65,13 +55,7 @@ async function adoptDiagnosticsTrial(file: string, root: string, job: { proofs: 
   return null;
 }
 
-/**
- * GY-3336: the cursor key of the standing fetch-refusal line. A remote that refuses the base
- * branch's fetch — a SAML organization that has not authorised the merge writer's SSH key — is the
- * owner's to fix, so the loop raises one attention line quoting the remote's refusal and the fix
- * (an ssh configuration file ssh itself refuses is named as that host fault instead, GY-3470),
- * and retries the fetch with a growing backoff instead of failing every cycle.
- */
+/** Standing fetch refusal: retry with backoff and distinguish remote authorization from host SSH faults. */
 export const fetchRefusalKey = 'fetch-refusal';
 /** How long the loop waits before refetching after the refusal's `attempts`-th failure: one minute doubling, capped at fifteen. */
 export const fetchRetryBackoffMs = (attempts: number) => Math.min(60_000 * 2 ** Math.max(0, attempts - 1), 15 * 60_000);
@@ -91,12 +75,7 @@ export function fetchRefusalLine(repository: string, baseBranch: string, error: 
   return `The remote refuses the fetch of ${baseBranch} for ${repository}: "${refusal}". The owner must authorise the merge writer's access — authorise the SSH key for the SAML organization on GitHub (Settings → SSH and GPG keys → Configure SSO → Authorize), or reinstall with --push-auth gh so the merge writer fetches over https with the gh login — and the loop retries with backoff until then.`.slice(0, actionDetailMax);
 }
 
-/**
- * What one trial run of `checks` on `commit` failed, as gate check ids, with each failing case's
- * failing-step text as the trial supplied it (GY-3264) and the last lines of its output (GY-3265:
- * the failing step's for a case, the trial log's for the build or a test file); the trial is bounded
- * by `timeoutMs`, the gate's own clock, never the merge-trial deadline (GY-3142).
- */
+/** Run checks under the gate deadline, retaining failing case details and output (GY-3142, GY-3265). */
 async function trialFailures(reads: MergeWriterReads, commit: string, checks: readonly string[], files: readonly string[], timeoutMs: number, trusted: () => string | null = () => null, skipFaults = false, signal?: AbortSignal, onStep?: (step: string) => void): Promise<{ failed: string[]; details: Record<string, string>; outputs: Record<string, string[]>; assertions: Record<string, string>; flaked: string[] }> {
   const cases = checks.filter(check => check.startsWith('e2e:'));
   const tests = checks.includes('affected') ? files : checks.filter(check => check.startsWith('test:')).map(check => check.slice(5));
@@ -143,12 +122,7 @@ async function trialFailures(reads: MergeWriterReads, commit: string, checks: re
     assertions: run.assertions ?? {}, flaked: run.flaked?.files ?? [] };
 }
 
-/**
- * GY-3296: the named environments the gate's `cases` need at `commit`, defined by graphyard.json at
- * the trusted base — the last verified commit — and run from its checkout. A case naming an
- * environment the commit declares but the base does not yet waits for that declaration to be
- * verified; one naming an environment neither declares fails with the configuration to fix.
- */
+/** Resolve named environments at the trusted base; undeclared cases fail, newly declared cases wait (GY-3296). */
 async function gateEnvironments(reads: MergeWriterReads, commit: string, cases: readonly string[], base: string | null) {
   const none = { named: new Map<string, string[]>(), unknown: {} as Record<string, string>, untrusted: [] as string[], definitions: {} as Record<string, AppEnvironment>, cwd: null as string | null, lifecycle: null as ReturnType<typeof loopLifecycle> | null };
   const git = reads.git, gate = reads.gate;
@@ -179,12 +153,7 @@ async function gateEnvironments(reads: MergeWriterReads, commit: string, cases: 
   return result;
 }
 
-/**
- * GY-3443: while the gate's last outcome is verified, every open item owing `manual:batch-gate-repaired`
- * whose candidate head has no current evidence for it gets a trusted pass citing the verified tip.
- * A held, reverted or failed last outcome records nothing; a head already recorded is skipped, so a
- * cycle writes at most once per item head.
- */
+/** Attest outstanding repair proofs once per candidate head, only after a verified outcome (GY-3443). */
 async function recordRepaired(record: GateRecord, work: readonly Work[], attest: NonNullable<MergeWriterReads['attest']>, now: number, note: (key: string, state: 'done' | 'failed', detail: string) => void) {
   const last = record.lastOutcome;
   if (last?.outcome !== 'verified' || !last.tip) return;
@@ -343,6 +312,13 @@ export function batchGatePorts(reads: MergeWriterReads & { git: NonNullable<Merg
   };
 }
 
+/** Every background flight releases its slot even if recording its failure throws. */
+async function settleFlight(job: () => Promise<void>, failed: (error: unknown) => void | Promise<void>, settled: () => void) {
+  try { await job(); }
+  catch (error) { await failed(error); }
+  finally { settled(); }
+}
+
 const stopped = new WeakSet<object>(), gateRuns = new WeakMap<object, AbortController>(), tagPushes = new WeakMap<object, Promise<void>>(), deploys = new WeakMap<object, Promise<void>>();
 /** GY-3450: when the gate flight began and whether one of its checks has started (holds its host heavy-job slot). */
 const gateStarts = new WeakMap<object, { since: number; started: boolean }>();
@@ -353,10 +329,7 @@ export const gateStallKey = 'batch-gate:stalled';
 const slotHolders = async () => (await liveSlots(heavyJobsDirectory())).filter(entry => entry.slot < declarationSlot)
   .map(entry => entry.owner ? `${entry.owner.label}${entry.owner.project ? ` (${entry.owner.project})` : ''} [pid ${entry.owner.pid}]` : `slot-${entry.slot}`).join('; ') || 'nothing';
 
-/**
- * Stores the loop's standing `key` line and journals it: the gate settles beside the cycle, so its
- * lines reach the journal here and only here — never through the cycle's own actions, whose logging already passed (GY-3141).
- */
+/** Journal background flight outcomes here; the cycle has already logged its own actions. */
 function standingLine(cycle: Pick<Cycle, 'state' | 'now' | 'log'>, key: string, kind: 'attention' | 'merge', state: 'done' | 'failed', detail: string, attempts = 1) {
   const entry = storeAction(cycle.state, key, { kind, work: null, principal: null, state, detail, attempts, epoch: null, cycle: cycle.state.cycle, at: new Date(cycle.now()).toISOString() });
   cycle.log(actionLine(cycle.state.cycle, entry));
@@ -375,19 +348,10 @@ async function gateStartAlarm(cycle: Pick<Cycle, 'state' | 'effects' | 'now' | '
     await cycle.effects.persist?.(cycle.state);
   }
 }
-/**
- * The loop is stopping: a gate that fails from here on was interrupted, and its record stays as last
- * checkpointed for the next loop (GY-3161). Its host heavy-job slot is freed now (GY-3449); its
- * detached run keeps going for the next loop to adopt.
- */
+/** Stop gate checks and free their slots; leave detached runs and checkpoints for adoption (GY-3161, GY-3449). */
 export const noteBatchGateStopping = (state: object) => { stopped.add(state); gateRuns.get(state)?.abort(); };
 
-/**
- * One record writer at a time per file: the gate's mid-flight checkpoints and the diagnostics'
- * settled write each merge onto the latest state on disk, and two unserialized read-modify-writes
- * interleave — the later write carrying a stale snapshot erases what the earlier one recorded, a
- * batch's finished steps included. Each merge reads inside the chain, after the last write landed.
- */
+/** Serialize read-modify-write per file so checkpoints and diagnostics cannot erase each other. */
 const recordWrites = new Map<string, Promise<unknown>>();
 function mergeGateRecord(file: string, merge: (latest: GateRecord | null) => GateRecord): Promise<void> {
   const chained = (recordWrites.get(file) ?? Promise.resolve()).then(() => writeGateRecord(file, merge(readGateRecord(file))));
@@ -409,10 +373,7 @@ async function rolloutCommit(root: string, repository: string, reads: MergeWrite
   return deployed?.tip && deployed.repository?.toLowerCase() === repository.toLowerCase() ? deployed.tip : (await reads.fetch()).toLowerCase();
 }
 
-/**
- * Cycle step beside the merge writer: with no gate in flight, one gate starts on main's tip beside
- * the cycle; the scheduled diagnostics run beside it when due. Neither blocks the cycle or a merge.
- */
+/** Start one gate and scheduled diagnostics beside the cycle; neither blocks merges. */
 export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'snapshot' | 'now' | 'log'>) {
   const rawReads = cycle.effects.mergeWriter, gate = rawReads?.gate;
   // GY-3450: a drain never stops the gate — it is the deploy path; the diagnostics wait it out (GY-3304).
@@ -447,15 +408,14 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
     await writeGateRecord(file, record);
   }
   const gated = record;
+  const updateRecord = (fallback: GateRecord, patch: (latest: GateRecord | null) => Partial<GateRecord>) =>
+    mergeGateRecord(file, latest => ({ ...(latest ?? fallback), ...patch(latest) }));
   // Each mid-flight write keeps the diagnostics' fields and both writers' filings (GY-3147).
   const checkpoint = () => mergeGateRecord(file, latest => ({ ...gated, ...diagnosticFields(latest, gated) }));
-  // GY-3444: the gate's checks run as detached trial runs, as merge trials do (GY-3159): the run's
-  // directory rides the record, so a loop restart — a CLI upgrade among them — adopts the run in
-  // place of orphaning it. The diagnostics, and a check with named environments, trial in process.
-  // Like every trial it is one heavy job of the host (GY-3290); its wait for that slot is a wait, not its own time.
+  // Gate checks and diagnostics survive restarts as detached runs; named environments run in process.
+  // Heavy-slot waits do not consume the gate deadline (GY-3444, GY-3290).
   let heavyWait = false;
-  // GY-3449, GY-3606: one gate run's lifetime; its end — any outcome, a throw, or the loop stopping — frees
-  // every slot its checks, reruns and verified-commit probes hold, and starts none of their tests after.
+  // Ending a gate frees every check/probe slot and prevents later launches (GY-3449, GY-3606).
   let ended = new AbortController();
   const trial: MergeWriterReads['trial'] = async (sha, files, item, base, step, timing, heads, _share, signal, timeout) => {
     const share = Math.max(1, busyTrialSlots(cycle.state)), flight = gated.inFlight, proofs = criterionProofs(item), run = ended.signal;
@@ -463,24 +423,29 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
     const { launchTrialRun, adoptTrialRun } = reads, detached = !!launchTrialRun && !!adoptTrialRun && !item.environments;
     const launch = () => launchTrialRun!({ key: gateKey, head: sha, mergeSha: sha, baseTip: base ?? null, changedFiles: [...files], proofs, e2eProofs: e2e,
       reproduce: item.type !== 'chore', cores: null, ...trialShareAllowance(share, timeout, reads.cores) });
-    // GY-3805, GY-3811: the diagnostics trial detached too, and adopt any unfinished run across deploy restarts
-    // (even after verified moves to a newer commit), starting a new one only when none is running.
+    // Adoption precedes image preparation; only new runs checkpoint their directory.
+    const detachedTrial = async (adopt: () => Promise<TrialRunHandle | null>, record: (handle: TrialRunHandle) => Promise<void>, onStep = step, gateCheck = false) => {
+      let handle = await adopt();
+      if (!handle) {
+        await reads.ensureTrialImage?.();
+        if (gateCheck) { signal?.throwIfAborted(); run.throwIfAborted(); }
+        handle = launch();
+        await record(handle);
+      }
+      return handle.trial(onStep, timing, gateCheck ? signal : undefined);
+    };
+    // Diagnostics adopt across verified commits; each catalog lane keeps its own run (GY-3811, GY-3974).
     if (!signal && detached) {
       const lane = trialInput(proofs, files, e2e);
-      // GY-3974: only this job's own run is adopted, and replaced on the record; the catalog's other lanes keep theirs.
-      const recordLane = (commit: string, directory: string) => mergeGateRecord(file, latest => ({ ...(latest ?? gated),
+      const recordLane = (commit: string, directory: string) => updateRecord(gated, latest => ({
         diagnosticsTrials: [...(latest?.diagnosticsTrials ?? []).filter(entry => entry.input !== lane), { commit, input: lane, directory }] }));
-      const adopted = await adoptDiagnosticsTrial(file, gate.root, { proofs, files, e2e }, adoptTrialRun!);
-      if (adopted?.fromDisk) await recordLane(adopted.commit, adopted.handle.directory);
-      if (adopted) return adopted.handle.trial(step, timing);
-      await reads.ensureTrialImage?.();
-      const launched = launch();
-      await recordLane(sha, launched.directory);
-      return launched.trial(step, timing);
+      return detachedTrial(async () => {
+        const adopted = await adoptDiagnosticsTrial(file, gate.root, { proofs, files, e2e }, adoptTrialRun!);
+        if (adopted?.fromDisk) await recordLane(adopted.commit, adopted.handle.directory);
+        return adopted?.handle ?? null;
+      }, handle => recordLane(sha, handle.directory));
     }
-    // The diagnostics (no signal) trial another commit and take an ordinary slot. The gate's own check takes the reserved
-    // one (GY-3450); so do its probes and bisects, which stop with its run: the step after a stopped run starts on the slot
-    // that run freed instead of queueing behind merge trials (GY-3800).
+    // Gate probes/bisects share its reserved slot and lifetime; diagnostics use an ordinary slot (GY-3800).
     if (flight?.tip !== sha) {
       const other = () => reads.trial(sha, files, item, base, step, timing, heads, share, signal && AbortSignal.any([signal, run]), timeout);
       return signal ? heavyTrial(gateKey, step, signal, other, run, true) : other();
@@ -502,28 +467,18 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
     }, run, true).finally(() => { heavyWait = false; });
     if (!detached) return heavy(() => reads.trial(sha, files, item, base, progress, timing, heads, share, signal, timeout));
     const earlier = flight.run?.commit === sha && flight.run.input === input ? flight.run : null;
-    return heavy(async () => {
-      const adopted = earlier ? await adoptTrialRun!({ key: gateKey, head: sha, mergeSha: sha, directory: earlier.directory }) : null;
-      if (adopted) return adopted.trial(progress, timing, signal);
-      await reads.ensureTrialImage?.();
-      // A run that settled while the image built launches nothing.
-      signal?.throwIfAborted(); run.throwIfAborted();
-      const launched = launch();
-      gated.inFlight = { ...gated.inFlight!, run: { commit: sha, input, directory: launched.directory } };
-      await checkpoint().catch(() => undefined);
-      return launched.trial(progress, timing, signal);
-    });
+    return heavy(() => detachedTrial(
+      () => earlier ? adoptTrialRun!({ key: gateKey, head: sha, mergeSha: sha, directory: earlier.directory }) : Promise.resolve(null),
+      async handle => {
+        gated.inFlight = { ...gated.inFlight!, run: { commit: sha, input, directory: handle.directory } };
+        await checkpoint().catch(() => undefined);
+      }, progress, true));
   };
   const ports = batchGatePorts({ ...reading, git, trial }, cycle.snapshot.work, () => readGateRecord(file)?.verified ?? null, cycle.state);
-  // GY-3444: the gate's bound leaves out the time its checks wait for a slot. GY-3474: only its own
-  // check's wait — the host heavy-job slot, or its own container start held by the cap, heat or the
-  // disk floor. The loop's CPU hold on other launches and another install's gate are not its waits,
-  // so a stalled check still meets its bound on a hot or busy host.
+  // Only this gate's heavy-slot/container-start waits extend its deadline (GY-3444, GY-3474).
   ports.waiting = () => heavyWait || (!!gated.inFlight && trialStartWaiting('gate', gate.slots, trialStartOwner(gate.root, gated.inFlight.tip)));
   const note = (key: string, state: 'done' | 'failed', detail: string) => standingLine(cycle, key, 'merge', state, detail.slice(0, 1900));
-  // GY-3199: a verified commit the record never published — a gate whose publish failed, or a
-  // record adopted from before the ref existed — is caught up here, before the gate flight adopts
-  // the record. A no-op push is one round trip; a failure is one journal line and runs again.
+  // Catch up an unpublished verified ref before adopting the gate record; failures retry next cycle (GY-3199).
   let published = false, clear = !!record.verified && record.published === record.verified && !!record.notes?.some(line => line.startsWith('verified-ref: '));
   if (ports.publish && record.verified && record.published !== record.verified) {
     try { await ports.publish(record.verified); record.published = record.verified; published = clear = true; }
@@ -531,17 +486,15 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
   }
   if (clear) {
     clearGateNote(record, 'verified-ref');
-    await mergeGateRecord(file, latest => {
-      const next = { ...(latest ?? record!), ...(published ? { published: record!.published } : {}) };
+    await updateRecord(record, latest => {
+      const next = { ...(latest ?? record), ...(published ? { published: record.published } : {}) };
       clearGateNote(next, 'verified-ref');
       return next;
     });
   }
   if (reads.attest) await recordRepaired(record, cycle.snapshot.work, reads.attest, cycle.now(), note);
-  // The deploy watch writes this after health, CLI publication and pinning. Re-read every cycle,
-  // including after restart; a kept/failed deployment is not a successful release. The deploy
-  // record retains verification even when the gate has already advanced to a newer commit.
-  // Retire the standing blocker left by the former host publisher.
+  // Read the successful deploy on every cycle, even if verification has since advanced.
+  // Retire the former host publisher blocker.
   delete cycle.state.actions['publish-verified:blocker'];
   const deployed = readDeployRecord(deployRecordPath(gate.root));
   if (reads.pushReleaseTag && gate.repository.toLowerCase() === mainworksRepository &&
@@ -549,15 +502,12 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
       deployed.tip && !deployed.reason && !deployed.failed && !deployed.restore && record.releaseTagged !== deployed.tip && !tagPushes.has(cycle.state)) {
     // GY-3957: the push runs beside the cycle — a slow remote outlasts the step's timeout — one at a time.
     const tagged = record, tip = deployed.tip, push = reads.pushReleaseTag;
-    tagPushes.set(cycle.state, (async () => {
-      try {
-        const tag = await push(tip);
-        tagged.releaseTagged = tip;
-        await mergeGateRecord(file, latest => ({ ...(latest ?? tagged), releaseTagged: tip }));
-        note('publish-tag', 'done', `Pushed ${tag}; GitHub Actions publishes the package and images`);
-      } catch (error) { note('publish-tag', 'failed', `Could not push the release tag: ${message(error)}`); }
-      finally { tagPushes.delete(cycle.state); }
-    })());
+    tagPushes.set(cycle.state, settleFlight(async () => {
+      const tag = await push(tip);
+      tagged.releaseTagged = tip;
+      await updateRecord(tagged, () => ({ releaseTagged: tip }));
+      note('publish-tag', 'done', `Pushed ${tag}; GitHub Actions publishes the package and images`);
+    }, error => note('publish-tag', 'failed', `Could not push the release tag: ${message(error)}`), () => { tagPushes.delete(cycle.state); }));
   }
   // GY-4116: each verified commit runs the project's deploy commands once, beside the cycle.
   if (gate.deploy && record.verified && record.deploy?.commit !== record.verified && !deploys.has(cycle.state)) {
@@ -566,80 +516,70 @@ export async function batchGateStep(cycle: Pick<Cycle, 'state' | 'effects' | 'sn
       const attempt = await deploy(commit).catch(error => ({ commit, runs: [], problem: `The deploy commands could not run: ${message(error)}` }));
       // Every merge the record holds when its commit verified is in that commit: the changes this deploy carries.
       const items = base.merges.filter(merge => !merge.reverted).map(merge => merge.item);
-      await mergeGateRecord(file, latest => ({ ...(latest ?? base), deploy: { ...attempt, items } }));
+      await updateRecord(base, () => ({ deploy: { ...attempt, items } }));
       const failed = attempt.runs.some(run => run.exitCode !== 0) || (!!attempt.problem && !!attempt.runs.length);
       if (attempt.runs.length || attempt.problem) note(`deploy:${commit}`, failed ? 'failed' : 'done', deployLines(attempt).join('; '));
     })().finally(() => deploys.delete(cycle.state)));
   }
-  // GY-3444: the gate has first claim on trial slots — it starts without waiting for a free merge
-  // slot, and its trial containers start before queued merge trials (trialStartOrder).
+  // The gate starts ahead of queued merge trials on its reserved slot (GY-3444).
   if (!live.gate) {
     gateStarts.set(cycle.state, { since: cycle.now(), started: false });
-    live.gate = (async () => {
-      try {
-        // A timed-out run starts again at once: runGate cleared its batch, so the retry is cut from
-        // main's newest tip; a second timeout holds (GY-3383), which ends the loop.
-        for (;;) {
-          // The batch each checkpoint carries — tip, files, checks, finished steps — is what the next loop adopts after a restart (GY-3135).
-          const before = gated.verified;
-          ended = new AbortController();
-          gateRuns.set(cycle.state, ended);
-          const outcome = await runGate({ ...ports, checkpoint, log: line => cycle.log(`[mainworks-master] ${line}`) }, gated).finally(() => ended.abort());
-          // The diagnostics' fields and filings are theirs: a gate's write keeps what they recorded meanwhile.
-          await checkpoint();
-          if (outcome.outcome === 'verified') {
-            if (before) {
-              const landings = await ports.landings(before, outcome.tip);
-              const reverted = new Set(gated.merges.filter(merge => merge.reverted).map(merge => merge.sha));
-              await appendReleaseNote(releaseNotesPath(gate.root), releaseNote(outcome.tip, gated.verifiedAt ?? new Date(cycle.now()).toISOString(), landings, reverted));
-            }
-            if (gate.warmImage) {
-              try { await gate.warmImage(outcome.tip); }
-              catch (error) { note(`batch-gate:warm-image:${outcome.tip}`, 'failed', `Could not warm the test image for ${outcome.tip.slice(0, 12)}: ${message(error)}`); }
-            }
+    live.gate = settleFlight(async () => {
+      // A timed-out run starts again at once: runGate cleared its batch, so the retry is cut from
+      // main's newest tip; a second timeout holds (GY-3383), which ends the loop.
+      for (;;) {
+        // The batch each checkpoint carries — tip, files, checks, finished steps — is what the next loop adopts after a restart (GY-3135).
+        const before = gated.verified;
+        ended = new AbortController();
+        gateRuns.set(cycle.state, ended);
+        const outcome = await runGate({ ...ports, checkpoint, log: line => cycle.log(`[mainworks-master] ${line}`) }, gated).finally(() => ended.abort());
+        // The diagnostics' fields and filings are theirs: a gate's write keeps what they recorded meanwhile.
+        await checkpoint();
+        if (outcome.outcome === 'verified') {
+          if (before) {
+            const landings = await ports.landings(before, outcome.tip);
+            const reverted = new Set(gated.merges.filter(merge => merge.reverted).map(merge => merge.sha));
+            await appendReleaseNote(releaseNotesPath(gate.root), releaseNote(outcome.tip, gated.verifiedAt ?? new Date(cycle.now()).toISOString(), landings, reverted));
           }
-          if (outcome.outcome !== 'idle') {
-            const reason = gateOutcomeReason(outcome);
-            note(`batch-gate:${outcome.tip}`, outcome.outcome === 'held' ? 'failed' : 'done', `Batch gate on ${outcome.tip.slice(0, 12)}: ${outcome.outcome}${reason !== null ? `: ${reason}` : ''}${outcome.outcome === 'timeout' ? '; retrying now on the newest main' : ''}`);
+          if (gate.warmImage) {
+            try { await gate.warmImage(outcome.tip); }
+            catch (error) { note(`batch-gate:warm-image:${outcome.tip}`, 'failed', `Could not warm the test image for ${outcome.tip.slice(0, 12)}: ${message(error)}`); }
           }
-          if (outcome.outcome !== 'timeout' || stopped.has(cycle.state)) break;
         }
-      } catch (error) {
-        // The stop killed the gate's children, so the failure is no outcome: nothing is written or logged.
-        if (stopped.has(cycle.state)) return;
-        // The failed run's outcome is the record's last (GY-3141); its batch is settled, so the next cycle runs afresh (GY-3567).
-        await checkpoint().catch(() => undefined);
-        const paused = gated.lastOutcome?.tip && gateFailedNamingNoTest(gated, gated.lastOutcome.tip);
-        note('batch-gate', 'failed', paused
-          ? `The batch gate failed naming no failing test; pausing retries on ${gated.lastOutcome!.tip!.slice(0, 12)} so hotfixes and gate repairs can trial: ${message(error)}`
-          : `The batch gate failed and runs again next cycle: ${message(error)}`);
+        if (outcome.outcome !== 'idle') {
+          const reason = gateOutcomeReason(outcome);
+          note(`batch-gate:${outcome.tip}`, outcome.outcome === 'held' ? 'failed' : 'done', `Batch gate on ${outcome.tip.slice(0, 12)}: ${outcome.outcome}${reason !== null ? `: ${reason}` : ''}${outcome.outcome === 'timeout' ? '; retrying now on the newest main' : ''}`);
+        }
+        if (outcome.outcome !== 'timeout' || stopped.has(cycle.state)) break;
       }
-      finally { live.gate = null; ended.abort(); gateRuns.delete(cycle.state); gateStarts.delete(cycle.state); }
-    })();
+    }, async error => {
+      // The stop killed the gate's children, so the failure is no outcome: nothing is written or logged.
+      if (stopped.has(cycle.state)) return;
+      // The failed run's outcome is the record's last (GY-3141); its batch is settled, so the next cycle runs afresh (GY-3567).
+      await checkpoint().catch(() => undefined);
+      const paused = gated.lastOutcome?.tip && gateFailedNamingNoTest(gated, gated.lastOutcome.tip);
+      note('batch-gate', 'failed', paused
+        ? `The batch gate failed naming no failing test; pausing retries on ${gated.lastOutcome!.tip!.slice(0, 12)} so hotfixes and gate repairs can trial: ${message(error)}`
+        : `The batch gate failed and runs again next cycle: ${message(error)}`);
+    }, () => { live.gate = null; ended.abort(); gateRuns.delete(cycle.state); gateStarts.delete(cycle.state); });
   }
   await gateStartAlarm(cycle, file);
-  // Diagnostics start without waiting for a slot — the daily check must not starve — but count as a busy
-  // trial slot (trial-slots.ts): the merge flights and the gate size around them, and their own trial
-  // takes its share of the lanes.
+  // Diagnostics start without a slot wait, but count toward busy slots and share trial lanes.
   if (!live.diagnostics && !reads.drain?.()) {
-    live.diagnostics = (async () => {
-      try {
-        const fresh = readGateRecord(file) ?? record;
-        const failed = await runDiagnostics(ports, fresh);
-        if (failed) {
-          // Re-read so the diagnostics' fields never overwrite what a gate recorded meanwhile; the
-          // filings of both writers merge (GY-3147).
-          await mergeGateRecord(file, latest => ({ ...(latest ?? fresh), catalogMs: fresh.catalogMs, diagnosticsAt: fresh.diagnosticsAt, diagnosticsRun: fresh.diagnosticsRun, diagnosticsTrials: undefined, diagnosticFailures: fresh.diagnosticFailures, previewCases: fresh.previewCases, onboarding: fresh.onboarding, ...mergeFilings(latest, fresh, 'diagnostics') }));
-          note('batch-gate:diagnostics', 'done', `Diagnostics on ${fresh.verified?.slice(0, 12)}: ${failed.length} failure(s) filed`);
-        }
-      } catch (error) {
-        // GY-3779: a thrown run is recorded with its reason, so status shows why the day's run is missing.
-        const diagnosticsRun = { at: new Date(cycle.now()).toISOString(), outcome: 'threw' as const, reason: message(error).slice(0, 500) };
-        await mergeGateRecord(file, latest => ({ ...(latest ?? record!), diagnosticsRun })).catch(() => undefined);
-        note('batch-gate:diagnostics', 'failed', `The diagnostics failed and run again next cycle: ${message(error)}`);
+    live.diagnostics = settleFlight(async () => {
+      const fresh = readGateRecord(file) ?? record;
+      const failed = await runDiagnostics(ports, fresh);
+      if (failed) {
+        // Keep the gate's concurrent changes and merge both writers' filings (GY-3147).
+        await updateRecord(fresh, latest => ({ catalogMs: fresh.catalogMs, diagnosticsAt: fresh.diagnosticsAt, diagnosticsRun: fresh.diagnosticsRun, diagnosticsTrials: undefined, diagnosticFailures: fresh.diagnosticFailures, previewCases: fresh.previewCases, onboarding: fresh.onboarding, ...mergeFilings(latest, fresh, 'diagnostics') }));
+        note('batch-gate:diagnostics', 'done', `Diagnostics on ${fresh.verified?.slice(0, 12)}: ${failed.length} failure(s) filed`);
       }
-      finally { live.diagnostics = null; }
-    })();
+    }, async error => {
+      // GY-3779: a thrown run is recorded with its reason, so status shows why the day's run is missing.
+      const diagnosticsRun = { at: new Date(cycle.now()).toISOString(), outcome: 'threw' as const, reason: message(error).slice(0, 500) };
+      await updateRecord(record, () => ({ diagnosticsRun })).catch(() => undefined);
+      note('batch-gate:diagnostics', 'failed', `The diagnostics failed and run again next cycle: ${message(error)}`);
+    }, () => { live.diagnostics = null; });
   }
   return { gate: live.gate, diagnostics: live.diagnostics, tag: tagPushes.get(cycle.state) ?? null, deploy: deploys.get(cycle.state) ?? null };
 }
