@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "Batch gate shrinks by 60 lines; unchanged entrypoint tests cover adoption, concurrent writes, failures, reverts and flight settlement (GY-4579)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/batch-gate-size.test.ts tests/main-batch-gate.test.ts tests/diagnostics-survive-restart.test.ts tests/diagnostics-one-at-a-time.test.ts tests/diagnostics-record-every-run.test.ts tests/gate-notes-clear.test.ts tests/gate-error-settles-batch.test.ts tests/gate-releases-heavy-slot.test.ts tests/gate-rerun-releases-slot.test.ts tests/batch-gate-own-wait-liveness.test.ts tests/publish-tag.test.ts tests/batch-gate-first.test.ts tests/gate-settles-fast.test.ts",
+  "timeoutSeconds": 120
+}
