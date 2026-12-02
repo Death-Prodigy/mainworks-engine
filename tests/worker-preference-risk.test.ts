@@ -8,8 +8,8 @@ import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
 import type { FleetClient } from '../src/fleet.js';
 import { recordedRuns } from './helpers/headless-runs.js';
-import { applyRegistryMutation } from '../src/model-boundary/registry.js';
-import { chooseSession, emptyRegistry, proposedRuntimes, type AgentRegistry, type FleetSession } from '../src/model/registry.js';
+import { proposedRuntimes } from '../src/model/registry.js';
+import { memoryRegistry } from './helpers/registry-fixture.js';
 import { riskRules } from '../src/model-boundary/risk-class.js';
 import { globSurface } from '../src/model/repository-policy.js';
 import { piAttempts } from '../src/model/worker-preference.js';
@@ -125,23 +125,15 @@ test('unit:dispatch-hands-planned-files — a real dispatch hands the item to th
     const at = new Date().toISOString();
     await mkdir(dirname(master.credentialFile), { recursive: true });
     // The stored order names the strong account first: only the preference puts Pi ahead of it.
-    let registry: AgentRegistry = applyRegistryMutation(emptyRegistry(), 'apply', { runtimes: proposedRuntimes.filter(runtime => ['pi', 'claude'].includes(runtime.name)),
+    const mem = memoryRegistry(undefined, { actor: 'master', fold: false });
+    mem.mutate('apply', { runtimes: proposedRuntimes.filter(runtime => ['pi', 'claude'].includes(runtime.name)),
       models: [{ name: 'glm', id: 'zai/glm-5.3' }, { name: 'opus', id: 'claude-opus-5' }],
       accounts: [{ name: 'claude-b', runtime: 'claude', model: 'opus', credential: { host: hostId, home: null } }, { name: 'pi-a', runtime: 'pi', model: 'glm', credential: { host: hostId, home: null } }],
-      roles: [{ name: 'worker', accounts: ['claude-b', 'pi-a'], concurrency: 4 }], reason: 'fixture' }, { actor: 'operator', at }).registry;
+      roles: [{ name: 'worker', accounts: ['claude-b', 'pi-a'], concurrency: 4 }], reason: 'fixture' });
     const requests: { prefer?: string; work: string | null }[] = [];
     const client: FleetClient = {
-      document: async () => structuredClone(registry),
-      select: async request => {
-        requests.push({ prefer: request.prefer, work: request.work });
-        const choice = chooseSession(registry, request, Date.now());
-        if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision };
-        const session: FleetSession = { id: `session-${requests.length}`, role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host: request.host, work: request.work, principal: request.principal, group: request.group,
-          selectedAt: at, selectedBy: 'master', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-        registry = { ...registry, sessions: [...registry.sessions, session] };
-        return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-      },
-      end: async id => { registry = { ...registry, sessions: registry.sessions.map(session => session.id === id ? { ...session, endedAt: at, endReason: 'ended' } : session) }; },
+      ...mem.client,
+      select: request => { requests.push({ prefer: request.prefer, work: request.work }); return mem.client.select(request); },
     };
     let claims = 0;
     const prepare = async () => ({ epoch: ++claims, path: join(root, 'assigned'), base: 'c'.repeat(40) });

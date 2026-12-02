@@ -6,10 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { patchEnv } from './helpers/env.js';
 import { opencodeFixture, opencodeHome } from './helpers/opencode-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { selectFleetSession, type FleetClient, type FleetSelection } from '../src/fleet.js';
+import { selectFleetSession } from '../src/fleet.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
-import { chooseSession, emptyRegistry, endRegistrySession, fleetView, foldObservations, proposedRuntimes, supersededByRequest, type AgentRegistry, type FleetSession, type RegistryMutation } from '../src/model/registry.js';
-import { applyRegistryMutation } from '../src/model-boundary/registry.js';
+import { fleetView, proposedRuntimes } from '../src/model/registry.js';
+import { memoryRegistry } from './helpers/registry-fixture.js';
 import { opencodeAuthList } from '../src/master/runtimes.js';
 import { spawnHeadless, startHeadlessSession } from '../src/headless-session.js';
 import { clearRuns } from '../src/runner/registry.js';
@@ -31,26 +31,6 @@ exit 1
 `);
 const restorePath = patchEnv({ ...env });
 after(() => { restorePath(); clearRuns(); });
-function memoryRegistry(host: string) {
-  let registry: AgentRegistry = emptyRegistry();
-  const at = () => new Date().toISOString();
-  const mutate = (kind: RegistryMutation, input: unknown) => { registry = applyRegistryMutation(registry, kind, input, { actor: 'operator', at: at() }).registry; };
-  const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    select: async request => {
-      for (const superseded of supersededByRequest(registry, request)) Object.assign(superseded, { endedAt: at(), endReason: 'superseded' });
-      foldObservations(registry, request, { actor: 'coordinator', at: at() });
-      const choice = chooseSession(registry, request, Date.now());
-      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision } satisfies FleetSelection;
-      const session: FleetSession = { id: crypto.randomUUID(), role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host, work: request.work, principal: request.principal, group: request.group,
-        selectedAt: at(), selectedBy: 'coordinator', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-      registry.sessions.push(session); registry.revision++;
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-    },
-    end: async (id, reason, outcome) => { const session = registry.sessions.find(entry => entry.id === id); if (session && endRegistrySession(registry, session, reason, outcome, at())) registry.revision++; },
-  };
-  return { client, mutate, current: () => registry };
-}
 async function installation() {
   const root = join(scratch, 'repository'), credentials = join(scratch, 'credentials');
   await mkdir(credentials, { mode: 0o700 });
@@ -60,7 +40,7 @@ async function installation() {
   return { root, config: await loadMasterConfig(root) };
 }
 test('e2e:opencode-unauthenticated-account — an auth file OpenCode lists no provider for is not logged in, not chosen to review, and a failing run names OpenCode\'s error', async () => {
-  const { root, config } = await installation(), registry = memoryRegistry(config.hostId);
+  const { root, config } = await installation(), registry = memoryRegistry(undefined, { supersede: true });
   registry.mutate('apply', {
     runtimes: proposedRuntimes.filter(runtime => runtime.name === 'opencode'),
     models: [{ name: 'glm', id: 'zai-coding-plan/glm-5.3' }],

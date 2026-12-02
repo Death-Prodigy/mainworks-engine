@@ -22,7 +22,7 @@ test('GY-4599: every non-FleetClient installed-master fixture uses the shared he
     const source = await readFile(new URL(name, import.meta.url), 'utf8');
     if (/\bsetupMaster\(/.test(source)
       && /\btemporaryDirectory\(/.test(source) && /new Response\(JSON\.stringify\(\{ actor: \{[^}]*role: ['"]coordinator['"]/.test(source)
-      && !/\bFleetClient\b/.test(source) && !/\binstalledMaster\(/.test(source)) missing.push(name);
+      && !/\bFleetClient\b|\bmemoryRegistry\b/.test(source) && !/\binstalledMaster\(/.test(source)) missing.push(name);
   }
   assert.deepEqual(missing, [], 'inline installed-master fixtures must use installedMaster');
 });

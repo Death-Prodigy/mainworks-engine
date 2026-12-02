@@ -2,10 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runCycle } from '../src/daemon/cycle.js';
 import type { MasterConfig } from '../src/master/profiles.js';
-import { selectFleetSession, type FleetClient, type FleetSelection } from '../src/fleet.js';
+import { selectFleetSession, type FleetClient } from '../src/fleet.js';
 import { masterProfile } from '../src/master/master-session.js';
-import { chooseSession, emptyRegistry, proposedRuntimes, unobservedQuota, type AgentRegistry, type FleetSession } from '../src/model/registry.js';
+import { emptyRegistry, proposedRuntimes, unobservedQuota, type AgentRegistry, type FleetSession } from '../src/model/registry.js';
 import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
+import { memoryRegistry } from './helpers/registry-fixture.js';
 
 /**
  * GY-3091: on 2026-11-04 the master pane closed on a provider limit, but a master-role registry
@@ -28,22 +29,15 @@ function registryFixture() {
     accounts: [{ name: 'codex', runtime: 'codex', model: 'gpt', enabled: true, credential: { host: HOST, home: null }, quota: { ...unobservedQuota } }],
     roles: [{ name: 'master', accounts: ['codex'], concurrency: 1, policy: {} }], sessions: [session('orphan-4e18', clock - 9 * 3_600_000)] } as AgentRegistry;
   let failEnd: string | null = null;
+  const mem = memoryRegistry(registry, { now: () => clock });
   const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    select: async request => {
-      const choice = chooseSession(registry, request, clock);
-      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision } satisfies FleetSelection;
-      const added = session(`session-${registry.sessions.length}`, clock);
-      registry.sessions.push(added);
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session: added, account: choice.account, runtime: choice.runtime, model: choice.model, revision: registry.revision };
-    },
-    end: async (id, reason) => {
+    ...mem.client,
+    end: async (id, reason, outcome) => {
       if (failEnd) throw new Error(failEnd);
-      const ended = registry.sessions.find(entry => entry.id === id && !entry.endedAt);
-      if (ended) { ended.endedAt = iso(clock); ended.endReason = reason; }
+      return mem.client.end(id, reason, outcome);
     },
   };
-  return { client, registry, failing: (error: string | null) => { failEnd = error; }, live: () => registry.sessions.filter(entry => !entry.endedAt).map(entry => entry.id) };
+  return { client, registry, failing: (error: string | null) => { failEnd = error; }, live: () => mem.live().map(entry => entry.id) };
 }
 
 /** The loop's effects with the production session listing and end over the fixture registry, and the real role selection behind the launch. */

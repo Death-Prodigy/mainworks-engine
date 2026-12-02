@@ -16,9 +16,8 @@ import { reviewerProfileSchema, sessionAgentName, type MasterConfig } from '../s
 import { loadMasterConfig, setupMaster, saveProducerProfile } from '../src/master/config.js';
 import { sessionNameLimit } from '../src/session-name.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
-import type { FleetClient } from '../src/fleet.js';
-import { applyRegistryMutation } from '../src/model-boundary/registry.js';
-import { chooseSession, emptyRegistry, launchGraceMs, liveSessions, proposedRuntimes, type AgentRegistry, type FleetSession } from '../src/model/registry.js';
+import { launchGraceMs, liveSessions, proposedRuntimes } from '../src/model/registry.js';
+import { memoryRegistry } from './helpers/registry-fixture.js';
 import { readReviewLedger, reconcileReviews, saveReviewerProfile } from '../src/reviewer.js';
 import { launchProducer, reconcileProducers } from '../src/producer.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
@@ -82,28 +81,16 @@ function requested(n: number, overrides: Partial<Work> = {}, now = new Date()): 
  * `master registry role set` — the dispatcher reads it on the next launch, with no restart.
  */
 function reviewerRegistry(host: string, concurrency: number) {
-  const at = new Date().toISOString(), context = { actor: 'operator', at };
   const role = (concurrency: number) => ({ name: 'reviewer' as const, accounts: ['claude-fixture'], concurrency });
-  let registry: AgentRegistry = applyRegistryMutation(emptyRegistry(), 'apply', {
+  const mem = memoryRegistry(undefined, { actor: 'master' });
+  mem.mutate('apply', {
     runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'), models: [{ name: 'default', id: null }],
     accounts: [{ name: 'claude-fixture', runtime: 'claude', model: 'default', credential: { host, home: null } }], roles: [role(concurrency)], reason: 'fixture',
-  }, context).registry;
-  const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    select: async request => {
-      const choice = chooseSession(registry, request, Date.now());
-      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision };
-      const session: FleetSession = { id: `session-${registry.sessions.length + 1}`, role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host: request.host,
-        work: request.work, principal: request.principal, group: request.group, selectedAt: at, selectedBy: 'master', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-      registry = { ...registry, sessions: [...registry.sessions, session] };
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-    },
-    end: async (id, reason) => { registry = { ...registry, sessions: registry.sessions.map(session => session.id === id && !session.endedAt ? { ...session, endedAt: new Date().toISOString(), endReason: reason } : session) }; },
-  };
+  });
   return {
-    client, probe: { registry: client, quota: false, cacheMs: 0 } as const,
-    live: () => liveSessions(registry).map(session => session.work),
-    setConcurrency: (next: number) => { registry = applyRegistryMutation(registry, 'role.set', { role: role(next), reason: `concurrency ${next}` }, context).registry; },
+    client: mem.client, probe: { registry: mem.client, quota: false, cacheMs: 0 } as const,
+    live: () => liveSessions(mem.current()).map(session => session.work),
+    setConcurrency: (next: number) => { mem.mutate('role.set', { role: role(next), reason: `concurrency ${next}` }); },
   };
 }
 

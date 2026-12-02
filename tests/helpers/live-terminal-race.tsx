@@ -12,7 +12,7 @@ async function mount() {
   const deadlines = new Map<number, () => void>();
   const timers = window.setTimeout;
   window.setTimeout = ((callback: () => void, ms: number, ...args: unknown[]) => {
-    if (ms === 2000 || ms === 250) { deadlines.set(ms, callback); return -ms; }
+    if (ms === 1000 || ms === 2000 || ms === 250) { deadlines.set(ms, callback); return -ms; }
     return timers(callback, ms, ...args);
   }) as typeof window.setTimeout;
   const clear = window.clearTimeout;
@@ -72,7 +72,7 @@ export async function race() {
   const { host, root, observer, states, sockets, fire, drained } = await mount();
   const socket = sockets[0]!;
   socket.open();
-  fire(2000);
+  fire(1000);
   // On the old code the deadline closes the answered socket and queues this spurious retry.
   fire(250);
   flushSync(() => socket.message({ type: 'hello', mode: 'control', session: { pane: 'w1:master', state: 'idle' } }));
@@ -88,7 +88,7 @@ export async function race() {
   socket.close();
   fire(250);
   const unanswered = sockets.at(-1)!;
-  fire(2000);
+  fire(1000);
   const unansweredClosed = unanswered.readyState === 3;
   flushSync(() => root.unmount());
   observer.disconnect();
@@ -105,7 +105,7 @@ export async function firstUpgradeUnanswered() {
     socket.open();
     socket.message({ type: 'hello', mode: 'control', session: { pane: 'w1:master', state: 'idle' } });
   });
-  await step(() => fire(2000));
+  await step(() => fire(1000));
   await step(() => fire(250));
   await hello(sockets.at(-1)!);
   await drained();

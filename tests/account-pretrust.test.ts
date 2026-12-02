@@ -10,10 +10,10 @@ import { createAgentEnvironment, prepareAgentEnvironment, setupAgentEnvironments
 import { type MasterConfig } from '../src/master/profiles.js';
 import { masterProfile } from '../src/master/master-session.js';
 import { codexProjects, trustClaudeFolder } from '../src/harness.js';
-import { selectFleetSession, type FleetClient, type FleetSelection } from '../src/fleet.js';
-import { chooseSession, emptyRegistry, proposedRuntimes, unobservedQuota, type AgentRegistry, type FleetSession } from '../src/model/registry.js';
-import { foldObservations } from '../src/model/registry-sessions.js';
+import { selectFleetSession } from '../src/fleet.js';
+import { proposedRuntimes } from '../src/model/registry.js';
 import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
+import { memoryRegistry } from './helpers/registry-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 const HOST = 'machine-pretrust';
@@ -21,38 +21,15 @@ const MASTER = 'graphyard-master-pretrust';
 const iso = (at: number) => new Date(at).toISOString();
 
 function registryFixture(now: () => number, accounts = [{ name: 'claude-a', runtime: 'claude' }, { name: 'claude-b', runtime: 'claude' }]) {
-  let registry: AgentRegistry = emptyRegistry();
-  const session = (id: string, account: string, runtime: string): FleetSession => ({
-    id, role: 'master', account, runtime, model: 'opus', host: HOST, work: null, principal: MASTER,
-    selectedAt: iso(now()), selectedBy: 'coordinator', reason: 'recorded', skipped: [], endedAt: null, endReason: null,
-  });
-  let seq = 0;
-  const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    observe: async request => foldObservations(registry, request, { actor: 'executor', at: iso(now()) }),
-    select: async request => {
-      foldObservations(registry, { host: request.host, observations: request.observations }, { actor: 'executor', at: iso(now()) });
-      const choice = chooseSession(registry, request, now());
-      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision } satisfies FleetSelection;
-      const added = session(`session-${++seq}-${choice.account.name}`, choice.account.name, choice.runtime.name);
-      registry.sessions.push(added);
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session: added, account: choice.account, runtime: choice.runtime, model: choice.model, revision: registry.revision };
-    },
-    end: async (id, reason) => {
-      const ended = registry.sessions.find(entry => entry.id === id && !entry.endedAt);
-      if (ended) { ended.endedAt = iso(now()); ended.endReason = reason.slice(0, 500); }
-    },
-  };
-  registry = structuredClone({
-    ...registry,
+  const mem = memoryRegistry(undefined, { now });
+  mem.mutate('apply', {
     runtimes: proposedRuntimes.filter(runtime => accounts.some(account => account.runtime === runtime.name)),
     models: [{ name: 'opus', id: null }],
-    accounts: accounts.map(account => ({ name: account.name, runtime: account.runtime, model: 'opus', enabled: true, credential: { host: HOST, home: null }, quota: { ...unobservedQuota } })),
-    roles: [{ name: 'master', accounts: accounts.map(account => account.name), concurrency: 1, policy: {} }],
-    revision: registry.revision + 1,
-    updatedAt: iso(now()),
-  } as AgentRegistry);
-  return { client, live: () => registry.sessions.filter(entry => !entry.endedAt).map(entry => entry.account) };
+    accounts: accounts.map(account => ({ name: account.name, runtime: account.runtime, model: 'opus', credential: { host: HOST, home: null } })),
+    roles: [{ name: 'master', accounts: accounts.map(account => account.name), concurrency: 1 }],
+    reason: 'fixture',
+  });
+  return { client: mem.client, live: () => mem.live().map(entry => entry.account) };
 }
 
 const masterConfig = async (label: string): Promise<MasterConfig> => loopConfig({ credentialFile: join(await temporaryDirectory(label), 'coordinator.token'), cliPath: '/bin/graphyard', hostId: HOST, masterAgentName: MASTER });

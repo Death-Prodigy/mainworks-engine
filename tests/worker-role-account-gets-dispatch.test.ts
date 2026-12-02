@@ -6,11 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { dispatchWork } from '../src/master/dispatch.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
-import type { FleetClient } from '../src/fleet.js';
 import type { HeadlessExec } from '../src/headless-session.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
-import { chooseSession, emptyRegistry, proposedRuntimes, type AgentRegistry, type FleetSession } from '../src/model/registry.js';
-import { foldObservations } from '../src/model/registry-sessions.js';
+import { emptyRegistry, proposedRuntimes, type AgentRegistry } from '../src/model/registry.js';
+import { memoryRegistry } from './helpers/registry-fixture.js';
 import { workersAllowed } from '../src/master/worker-pool.js';
 import { workersCommand } from '../src/cli/master-registry.js';
 import { gitRepo } from './helpers/git-repo.js';
@@ -53,21 +52,7 @@ test('unit:worker-role-account-gets-dispatch — role order pi, claude with no P
     criteria: [{ id: 'AC-1', text: 'Edits src/master/worker-pool.ts and tests/worker-role-account-gets-dispatch.test.ts', proofs: ['unit:worker-role-account-gets-dispatch'] }] }) as any;
 
   const at = new Date().toISOString();
-  let registry = registryWith(hostId, ['pi-a', 'claude-b']);
-  const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    observe: async request => { foldObservations(registry, request, { actor: 'executor', at }); },
-    select: async request => {
-      foldObservations(registry, { host: request.host, observations: request.observations }, { actor: 'executor', at });
-      const choice = chooseSession(registry, request, Date.now());
-      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision };
-      const session: FleetSession = { id: 'session-1', role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host: request.host, work: request.work, principal: request.principal, group: request.group,
-        selectedAt: at, selectedBy: 'master', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-      registry = { ...registry, sessions: [...registry.sessions, session] };
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-    },
-    end: async id => { registry = { ...registry, sessions: registry.sessions.map(session => session.id === id ? { ...session, endedAt: at, endReason: 'ended' } : session) }; },
-  };
+  const { client } = memoryRegistry(registryWith(hostId, ['pi-a', 'claude-b']), { actor: 'master' });
   const kinds: string[] = [];
   const exec: HeadlessExec = async (_command, args) => { kinds.push(basename(args[args.indexOf('--') + 1] ?? '')); return ''; };
   const prepare = async () => ({ epoch: 1, path: join(root, 'assigned'), base: 'c'.repeat(40) });

@@ -6,9 +6,9 @@ import { providerLimit, zaiRateLimitHoldMs } from '../src/model/capacity.js';
 import type { WorkerProfile } from '../src/master/profiles.js';
 import { recordObservedExhaustion, selectAccount } from '../src/master/environments.js';
 import type { FleetClient } from '../src/fleet.js';
-import { applyRegistryMutation } from '../src/model-boundary/registry.js';
-import { chooseSession, emptyRegistry, foldObservations, proposedRuntimes, type AgentRegistry, type FleetSession } from '../src/model/registry.js';
+import { proposedRuntimes } from '../src/model/registry.js';
 import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
+import { memoryRegistry } from './helpers/registry-fixture.js';
 
 // GY-2943: a pi worker on Z.AI stopped on `Error: 429: {"code":"1302","message":"Rate limit reached
 // for requests"}` and sat idle while its supervisor renewed the lease, because no capacity notice
@@ -69,26 +69,12 @@ test('unit:zai-rate-limit-is-a-limit-notice — Z.AI\'s 429 "Rate limit reached"
 
 /** An in-memory registry with one claude account per name, all in the worker role, that folds the observations it is sent as the control plane does. */
 function zaiRegistry(host: string, names: string[], clock: () => number) {
-  const at = new Date(now).toISOString();
-  let registry: AgentRegistry = applyRegistryMutation(emptyRegistry(), 'apply', {
+  const mem = memoryRegistry(undefined, { now: clock, actor: host });
+  mem.mutate('apply', {
     runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'), models: [{ name: 'default', id: null }],
     accounts: names.map(name => ({ name, runtime: 'claude', model: 'default', credential: { host, home: null } })),
     roles: [{ name: 'worker', accounts: names, concurrency: 4 }], reason: 'fixture',
-  }, { actor: 'operator', at }).registry;
-  const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    observe: async request => { foldObservations(registry, request, { actor: host, at: new Date(clock()).toISOString() }); return { revision: registry.revision }; },
-    select: async request => {
-      foldObservations(registry, request, { actor: host, at: new Date(clock()).toISOString() });
-      const choice = chooseSession(registry, request, clock());
-      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision };
-      const session: FleetSession = { id: `session-${registry.sessions.length + 1}`, role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host: request.host,
-        work: request.work, principal: request.principal, group: request.group, selectedAt: at, selectedBy: 'master', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-      registry = { ...registry, sessions: [...registry.sessions, session] };
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-    },
-    end: async (id, reason) => { registry = { ...registry, sessions: registry.sessions.map(session => session.id === id && !session.endedAt ? { ...session, endedAt: at, endReason: reason } : session) }; },
-  };
-  return { client };
+  });
+  return { client: mem.client };
 }
 
