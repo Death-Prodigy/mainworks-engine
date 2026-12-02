@@ -178,6 +178,7 @@ test('integration:trial-output-readable — prints clean message when no trial i
   const timeoutOut = await withEnv(workerEnv, () =>
     captureStdout(() => runCli(['trial', work.key])));
   assert.match(timeoutOut, /timeout/);
+  assert.match(timeoutOut, /5m 6\.2s/);
   assert.match(timeoutOut, /vishrog/);
   assert.match(timeoutOut, /tests timed out after 300s/);
   assert.ok(timeoutOut.includes(cpuTimeout));

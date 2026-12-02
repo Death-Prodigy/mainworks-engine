@@ -74,7 +74,8 @@ export interface TrialOutput {
   reason: string | null;
 }
 
-const stepHostOf = (step: string, fallback: string | null) => /\bon\s+([^\s(]+)$/.exec(step)?.[1] ?? fallback;
+const stepHostOf = (step: string, fallback: string | null) =>
+  /^(?:checkout|scan|install|build|selection|tests(?:: .+)?)\s+on\s+([^\s(]+)$/.exec(step)?.[1] ?? fallback;
 
 /** GY-4621: the newest merge trial's full diagnostic output for `mainworks trial GY-N`: steps with timings and host, failing tests with full assertions, and `[cpu]` lines. */
 export function latestTrialOutput(rows: readonly LedgerRow[], now: number): TrialOutput | null {

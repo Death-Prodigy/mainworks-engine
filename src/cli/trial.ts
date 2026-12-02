@@ -1,7 +1,13 @@
 import { defineCommands } from './registry.js';
 import type { TrialOutput } from '../model/task-evidence.js';
 
-const formatDuration = (ms: number) => (ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
+const formatDuration = (ms: number) => {
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}m ${(seconds - minutes * 60).toFixed(1)}s`;
+};
 
 /** Renders an item's latest merge trial for `mainworks trial GY-N` (GY-4621). */
 export function renderTrialOutput(key: string, trial: TrialOutput | null): string {
