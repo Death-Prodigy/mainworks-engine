@@ -585,8 +585,21 @@ export async function managedDeploy(repository: string, baseBranch: string, root
   return { repository, configured, tip: configured ? record!.tip : null, at: configured && record!.tip ? record!.at : null, main, pending };
 }
 
+// Every /api/status read asks this of the same directory: it is read once, not on each poll's event loop turn.
+const toplevels = new Map<string, string | null>();
 export const repositoryToplevel = (directory: string): string | null => {
-  try { return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; }
+  if (!toplevels.has(directory)) {
+    try { toplevels.set(directory, execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()); } catch { return null; }
+  }
+  return toplevels.get(directory)!;
+};
+
+// A commit's graphyard.json, or its absence, never changes: main's is read once, not twice on every status poll.
+const configs = new Map<string, Promise<string>>();
+export const configJsonAt = (git: GitRead, commit: string): Promise<string> => {
+  if (configs.size >= 64) configs.clear();
+  if (!configs.has(commit)) configs.set(commit, git(['show', `${commit}:graphyard.json`]));
+  return configs.get(commit)!;
 };
 
 export type GitRead = (args: readonly string[]) => Promise<string>;
@@ -615,7 +628,7 @@ export async function servingReport(root: string | null | undefined, repository:
     : { main: null, pending: null };
   let onboarding = appOnboarding(null);
   if (main && git) {
-    try { onboarding = appOnboarding(JSON.parse(await git(['show', `${main}:graphyard.json`]))); } catch { /* missing or invalid */ }
+    try { onboarding = appOnboarding(JSON.parse(await configJsonAt(git, main))); } catch { /* missing or invalid */ }
   }
   return {
     onboarding,

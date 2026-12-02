@@ -4,7 +4,7 @@
 // /api/status report it beside what the serving report already knows — the served commit, when it
 // was deployed — and the machine it runs on. A loopback address opens only on that machine, so it
 // is refused with the reason.
-import type { GitRead, ServingReport } from './deploy-watch.js';
+import { configJsonAt, type GitRead, type ServingReport } from './deploy-watch.js';
 
 /** What master status and the dashboard say while main declares no app.url. */
 const appUrlMissing = 'No app address set: add "app": { "url": "https://..." } to graphyard.json with the tailnet or public address teammates open';
@@ -37,7 +37,7 @@ export interface AppRelease {
 export async function appRelease(git: GitRead | null, serving: ServingReport, machine: string): Promise<AppRelease> {
   let declared: unknown = null;
   if (git && serving.main) {
-    try { declared = (JSON.parse(await git(['show', `${serving.main}:graphyard.json`])) as { app?: { url?: unknown } } | null)?.app?.url ?? null; } catch { /* main holds no parseable graphyard.json: nothing declared */ }
+    try { declared = (JSON.parse(await configJsonAt(git, serving.main)) as { app?: { url?: unknown } } | null)?.app?.url ?? null; } catch { /* main holds no parseable graphyard.json: nothing declared */ }
   }
   const text = typeof declared === 'string' ? declared.trim() : '';
   const refused = text ? appUrlRefusal(text) : null;

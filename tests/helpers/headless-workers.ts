@@ -94,7 +94,7 @@ export type HeadlessWorkersHandle = () => HeadlessWorkers;
 export async function headlessWorkers(label: string, leaseSeconds = 120, agentName = 'eng-a', bridge = true): Promise<HeadlessWorkers> {
   // GY-3627: inheriting NODE_COMPILE_CACHE lets bin/graphyard.mjs load dist/cli.mjs in-process instead of spawning a second Node per CLI call.
   process.env.NODE_COMPILE_CACHE ??= join(tmpdir(), 'node-compile-cache');
-  const storePromise = withDatabase(label).then(async created => { await created.init(); return created; });
+  const storePromise = withDatabase(label, { migrated: true }).then(async created => { await created.init(); return created; });
   let store!: Store;
   let engine!: Engine;
   let close: (() => Promise<void>) | undefined;

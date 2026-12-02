@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "every built-in runtime kind claims, commits and completes as one headless run, and a limit exit hands the item to the next account, with each new worktree probing only the session worktrees that hold its own branch (GY-4552)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/headless-workers.test.ts tests/branch-release-skips-other-holders.test.ts tests/worktree-hold-followups.test.ts tests/worktree-preserved-aside.test.ts tests/app-url-declared.test.ts",
+  "timeoutSeconds": 120
+}

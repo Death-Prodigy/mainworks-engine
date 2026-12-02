@@ -1,7 +1,7 @@
 {
   "id": "smoke",
   "title": "The deploy smoke: the built candidate serves and answers healthy",
-  "description": "The batch gate's smoke before any deploy: the candidate, built and served in the private trial container, answers GET /healthz?ready&strict with 200, healthy and ready, and with an owner recorded its merge commit is authored 'NAME (Mainworks) <EMAIL>' while the merge writer, mainworks-merge-writer, stays the committer, an owner change strands no work in flight, and what a person reads says Mainworks. The 18 GY-4545 and 34 GY-4562 loop fixtures use shared configuration and retain their assertions. Every head a batched merge trial lands is on a candidate this smoke gates.",
+  "description": "The batch gate's smoke before any deploy: the candidate, built and served in the private trial container, answers GET /healthz?ready&strict with 200, healthy and ready, and with an owner recorded its merge commit is authored 'NAME (Mainworks) <EMAIL>' while the merge writer, mainworks-merge-writer, stays the committer, an owner change strands no work in flight, and what a person reads says Mainworks. The 18 GY-4545 and 34 GY-4562 loop fixtures use shared configuration and retain their assertions. The headless-workers matrix keeps its kind and account-handoff assertions (GY-4552). Every head a batched merge trial lands is on a candidate this smoke gates.",
   "tags": ["api", "deployment"],
   "target": "any",
   "required": false,
