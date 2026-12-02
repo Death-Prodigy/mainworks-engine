@@ -24,8 +24,10 @@ import { masterGuide } from '../src/master/guide.js';
 async function fleet(...args: Parameters<typeof reviewFleet>) {
   const host = await reviewFleet(...args);
   const registry = registryFixture(hostname(), ['claude'], ['reviewer'], automaticReviewerConcurrency);
+  // The pending runtime never answers; skip its 1 s startup observation, not any launch or ledger work.
+  // Cases stay sequential: loop-state and the runner registry are shared within this file.
   const launch = (...[root, work, profile, agents, observedAt, dependencies]: Parameters<typeof launchReview>) =>
-    launchReview(root, work, profile, agents, observedAt, { ...dependencies, probe: registry.probe });
+    launchReview(root, work, profile, agents, observedAt, { ...dependencies, probe: registry.probe, headlessStartupMs: 0 });
   const effects = (...effectArgs: Parameters<typeof host.effects>): DispatchEffects => ({ ...host.effects(...effectArgs),
     launchReview: (work, request, profile, herdr, observedAt) => launch(host.root, work, profile.name, herdr, observedAt, { run: host.run, registerLaunch: host.registerLaunch, requestId: request.id }) });
   return { ...host, effects, launch, registry };

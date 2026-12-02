@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { runUp, type UpDependencies, type UpEvent } from '../src/up.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
+import { runUp, type UpEvent } from '../src/up.js';
 import { setupFromZeroChecks, setupLine } from '../src/setup-from-zero.js';
 
 // GY-3169: socket confinement refuses every session below Landlock ABI 9, so up's preflight refuses
@@ -11,10 +12,8 @@ async function upWith(abi: number) {
   const root = await temporaryDirectory('landlock-preflight');
   const events: UpEvent[] = [];
   const installs: string[][] = [];
-  const deps: UpDependencies = {
-    root, emit: event => events.push(event), now: () => 0, sleep: async () => {},
-    serverUrl: async () => 'http://127.0.0.1:4310', masterToken: async () => 'm'.repeat(40), status: async () => null,
-    publishOnboarding: async () => null,
+  const deps = upDependenciesFixture(root, {
+    events,
     landlockAbi: () => abi,
     cli: async args => {
       installs.push(args);
@@ -22,9 +21,8 @@ async function upWith(abi: number) {
         ? { code: 0, stdout: JSON.stringify({ preflight: [{ name: 'GitHub CLI', ok: true }] }) }
         : { code: 1, stdout: '', stderr: 'the run stops after preflight' };
     },
-    gh: async () => ({ code: 0, stdout: '', stderr: '' }),
     git: async () => ({ code: 0, stdout: 'git@github.com:owner/project.git', stderr: '' }),
-  };
+  });
   const result = await runUp({ repository: 'owner/project', provider: 'compose', agent: false, master: 'claude' }, deps);
   return { result, events, installs };
 }

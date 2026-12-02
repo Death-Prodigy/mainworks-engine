@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { gateBoundMs, gateLimitMs, gateSummary, runGate, writeGateRecord, type GatePorts, type GateRecord } from '../src/batch-gate.js';
+import { gateBoundMs, gateLimitMs, gateSummary, runGate, writeGateRecord, type GateRecord } from '../src/batch-gate.js';
 import { batchGateStep, noteBatchGateStopping } from '../src/daemon/cycle-batch-gate.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
@@ -14,7 +14,7 @@ import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
 import { trialLoad, trialStartOwner, trialStartWaiting } from '../src/merge-writer/trial-load.js';
 import { acquireVerificationSlot, declarationSlot, heldSlots } from '../src/master/verification-slots.js';
 import { loopFixture } from './helpers/loop-fixture.js';
-import { gateRecord, gateWorld, iso, passingTrial } from './helpers/gate-world.js';
+import { gatePortsFixture, gateRecord, gateWorld, iso, passingTrial } from './helpers/gate-world.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
@@ -167,8 +167,7 @@ test('integration:batch-gate-own-wait-liveness — the gate\'s own waits, for it
 
 test('integration:batch-gate-own-wait-liveness — a batch adopted again before the loop next sees its run counts the gap since its last sight once', async () => {
   const now = Date.parse('2026-11-17T08:00:00Z');
-  const ports: GatePorts = { now: () => now, fetch: async () => 'b'.repeat(40), landings: async () => [], files: async () => ['src/a.ts'], catalog: async () => [], core: async () => [],
-    run: async () => { throw new Error('the trial host is down'); }, revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }) };
+  const ports = gatePortsFixture({ now: () => now, run: async () => { throw new Error('the trial host is down'); } });
   const record = gateRecord('a'.repeat(40));
   record.inFlight = { tip: 'b'.repeat(40), startedAt: iso(now - 20 * minute), files: ['src/a.ts'], checks: ['build'], results: {}, seenAt: iso(now - 10 * minute) };
   // Each loop stops mid-run, so the next adopts the batch as it was last checkpointed.

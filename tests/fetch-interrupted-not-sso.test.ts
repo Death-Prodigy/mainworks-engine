@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { batchGateStep, fetchRefusalKey, noteBatchGateStopping } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3464: a loop restart kills the merge writer's in-flight `git fetch`; the loop reported that as
@@ -16,7 +16,7 @@ async function fetchWith(fetch: (state: object) => Promise<string>) {
   const root = await temporaryDirectory('fetch-interrupted');
   const state = emptyDaemonState({ url: 'https://graphyard.example', repository } as any);
   const journal: string[] = [];
-  const reads = { baseBranch: 'main', now: Date.now, fetch: () => fetch(state), git: async () => '', gate: { root, repository } } as unknown as MergeWriterReads;
+  const reads = mergeWriterReadsFixture({ fetch: () => fetch(state), git: async () => '', gate: { root, repository } });
   const thrown = await batchGateStep({ state, effects: { mergeWriter: reads } as any, snapshot: { work: [], now: new Date().toISOString() } as any, now: Date.now, log: line => journal.push(line) }).catch((error: unknown) => error);
   assert.ok(thrown instanceof Error, 'the failed fetch propagates to the gate step');
   return { state, journal };

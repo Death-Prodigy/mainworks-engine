@@ -14,6 +14,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { acquireVerificationSlot, heldVariable, slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { patchEnv } from './helpers/env.js';
@@ -97,8 +98,7 @@ class World {
   }
   ports(parallel?: number): MergeWriterReads {
     const world = this;
-    return {
-      baseBranch: 'main', now: this.now, cores: 8, ...(parallel ? { parallel } : {}),
+    return mergeWriterReadsFixture({ now: this.now, cores: 8, ...(parallel ? { parallel } : {}),
       fetch: async () => world.tip(),
       merge: async (head, baseTip) => {
         const mergeSha = sha(`merge:${head}:${baseTip}`);
@@ -140,7 +140,7 @@ class World {
         if (event.kind === 'trial' && lostTrialRecord(n) && !world.killed.has(n)) { world.killed.add(n); throw new Error('killed between the trial and its record'); }
         world.recorded.set(n, [...(world.recorded.get(n) ?? []), event]);
       },
-    };
+    });
   }
   rework = async (work: Work) => {
     const n = Number(work.key.slice(3));

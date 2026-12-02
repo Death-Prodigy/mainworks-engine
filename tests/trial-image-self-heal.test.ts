@@ -13,7 +13,7 @@ import type { DaemonState } from '../src/daemon/state.js';
 import { until } from './helpers/until.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { base, cycleConfig, iso, ledgerRow, sha, submittedWork, type LedgerRow } from './helpers/merge-writer-cycle.js';
+import { base, cycleConfig, iso, ledgerRow, sha, submittedWork, type LedgerRow, mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { withEnv } from './helpers/env.js';
 
 // GY-3328: after a host move the trial image mainworks-trial:local did not exist, and every trial
@@ -49,13 +49,10 @@ class World {
   ledgerEvents: LedgerRow[] = [];
   snapshot() { return submittedWork(2, this.ledgerEvents, start, base); }
   reads(root: string): MergeWriterReads {
-    return {
-      baseBranch: 'main', now: () => start, parallel: 2, cores: 8,
+    return mergeWriterReadsFixture({ now: () => start, parallel: 2, cores: 8,
       fetch: async () => base,
       merge: async (head, tip) => ({ mergeSha: sha(`merge:${head}:${tip}`), files: ['src/item.ts'] }),
       trial: async () => { throw new Error('these reads launch detached trial runs only'); },
-      push: async () => 'pushed',
-      holds: async () => false,
       record: async (item, event) => {
         this.recorded.push(event);
         this.ledgerEvents.push(ledgerRow(item.key, event));
@@ -67,7 +64,7 @@ class World {
         return { directory: `/runs/${spec.key}`, mergeSha: spec.mergeSha, trial: async () => pass, detach: () => {}, cancel: () => {} } as TrialRunHandle;
       },
       stopTrialRun: () => {},
-    };
+    });
   }
 }
 

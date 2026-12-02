@@ -4,12 +4,12 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { cpuPressureStep, cpuCelsius } from '../src/daemon/cpu-pressure.js';
-import { mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import { loopEffects } from './helpers/loop-fixture.js';
 import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { cycleConfig } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { encodeLoopCpu, loopCpu } from '../src/model/loop-presence.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -37,8 +37,7 @@ test('e2e:heat-limit-laptop — with a fixture hwmon reporting package 95C and c
   const credentials = await temporaryDirectory('heat-limit-laptop');
   const config = cycleConfig({ url: 'http://127.0.0.1:9', credentialFile: join(credentials, 'coordinator.token'), repository: 'owner/laptop', hostId: 'laptop-host', masterAgentName: 'graphyard-master-laptop' });
   const state = emptyDaemonState(config), now = () => Date.parse('2030-01-01T00:00:00Z'), snapshot = { work: [], now: new Date(now()).toISOString() };
-  const ports = { baseBranch: 'main', now, fetch: async () => 'a'.repeat(40), merge: async () => { throw new Error('nothing to merge'); }, trial: async () => { throw new Error('nothing to trial'); },
-    push: async () => 'pushed', holds: async () => false, record: async () => {}, parallel: 4, cores: 24 } as unknown as MergeWriterReads;
+  const ports = mergeWriterReadsFixture({ now, fetch: async () => 'a'.repeat(40), merge: async () => { throw new Error('nothing to merge'); }, trial: async () => { throw new Error('nothing to trial'); }, parallel: 4, cores: 24 });
   const effects = loopEffects({ cpuPressure: async () => ({ pressure: 'some avg10=20.00 avg60=20.00 avg300=20.00 total=1\n', stat: null, celsius: await cpuCelsius(sensors) }), mergeWriter: ports });
 
   // The loop's close step reads the host, then its merge writer step runs: one cycle.

@@ -12,6 +12,7 @@ import { openPreview, previewCheckoutPrefix, previewRecordAttempts, previewSlots
 import { applyPreviewRecord, previewHistoryLimit, previewRecordBodySchema, type ItemPreview } from '../src/project-previews.js';
 import type { ProjectDelivery } from '../src/project-applications.js';
 import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import type { Work } from '../src/model.js';
 import type { ChildRun } from '../src/child-runner.js';
 import { until } from './helpers/until.js';
@@ -156,7 +157,7 @@ class World {
     const fail = async () => { throw new Error('the item preview soak runs under the GitHub merger'); };
     const itemPreviews: ItemPreviewPorts = { root: this.root, base: this.base, timeoutMs: 30_000, delivery: () => delivery, baseTip: async () => sha('base'), record: this.record,
       run: this.run, shell: this.shell, slots: this.slots, stepTimeoutMs: 5_000, now: this.now, open: this.open };
-    return { baseBranch: 'main', now: this.now, merger: async () => 'github', fetch: fail, merge: fail, trial: fail, preview: fail, push: fail, holds: fail, record: fail, itemPreviews } as unknown as MergeWriterReads;
+    return mergeWriterReadsFixture({ now: this.now, merger: async () => 'github', fetch: fail, merge: fail, trial: fail, preview: fail, push: fail, holds: fail, record: fail, itemPreviews } as unknown as MergeWriterReads);
   }
   /** Waits until every preview started has been confirmed, opened and settled, and its outcome was sent to the server. */
   async settle() {

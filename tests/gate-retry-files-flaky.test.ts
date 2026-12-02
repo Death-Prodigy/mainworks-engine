@@ -2,12 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { gateRecordPath, gateSummary, readGateRecord, runGate, writeGateRecord, type GatePorts } from '../src/batch-gate.js';
+import { gateRecordPath, gateSummary, readGateRecord, runGate, writeGateRecord } from '../src/batch-gate.js';
 import { deployRecordPath, readDeployRecord } from '../src/deploy-watch.js';
 import type { ServeLanding } from '../src/merge-writer/serve-revert.js';
 import type { Work } from '../src/model.js';
 import { commandCase, cycleUntil, deployPass, git, pipelineWorld, repository, worldLoop } from './helpers/pipeline-world.js';
-import { gateRecord } from './helpers/gate-world.js';
+import { gatePortsFixture, gateRecord } from './helpers/gate-world.js';
 
 // GY-3629: when a gate check passes on the verified commit and still fails after the first
 // bisected culprit is reverted, the gate bisects the reverted tip again and reverts the next
@@ -30,11 +30,8 @@ function gatePorts(
   let clock = 0, calls = 0;
   const runs: { commit: string; checks: string[] }[] = [], filed: string[] = [], reverted: string[] = [];
   let tip = landings.at(-1)!.sha;
-  const ports: GatePorts = {
-    now: () => clock,
-    fetch: async () => tip,
-    landings: async () => landings,
-    files: async () => ['src/a.ts'],
+  const ports = gatePortsFixture({
+    now: () => clock, fetch: async () => tip, landings: async () => landings,
     catalog: async () => ['create-work-item', 'smoke', ...landings.flatMap(entry => entry.item!.criteria.flatMap(criterion => criterion.proofs.filter(proof => proof.startsWith('e2e:')).map(proof => proof.slice(4))))],
     core: async () => ['create-work-item', 'smoke'],
     run: async (commit, checks) => {
@@ -52,7 +49,7 @@ function gatePorts(
       return result;
     },
     file: async input => { filed.push(input.key); return { item: `GY-${100 + filed.length}` }; },
-  };
+  });
   return { ports, runs, filed, reverted, setTip: (next: string) => { tip = next; } };
 }
 

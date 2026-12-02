@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import type { LoopCodeReading } from '../src/repository-setup.js';
 import { upExitCodes, type UpDependencies, type UpEvent, type UpRequest, type UpResult } from '../src/up.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
 
 /**
  * GY-2938: `up`'s onboarding wait reads the onboarding work item from the control plane and moves on
@@ -15,7 +16,6 @@ import { upExitCodes, type UpDependencies, type UpEvent, type UpRequest, type Up
 // Loaded inside each test, so a tree without them fails as a test case, not at load.
 const up = () => import('../src/up.js');
 
-const yieldTurn = () => new Promise<void>(accept => setImmediate(accept));
 const SERVER = 'http://127.0.0.1:4310';
 const COMMIT = 'c'.repeat(40);
 /** A reading whose loop already runs this CLI's code: the master-loop step passes it. */
@@ -50,14 +50,8 @@ interface UpWorld {
 const world = (work: UpWorld['work']): UpWorld => ({ work, reads: 0 });
 
 function dependencies(root: string, events: UpEvent[], w: UpWorld, over: Partial<UpDependencies> = {}): UpDependencies {
-  let clock = 0;
-  return {
-    root, pollMs: 1, humanWaitMs: 50, machineWaitMs: 200,
-    emit: event => events.push(event),
-    now: () => clock,
-    sleep: async ms => { clock += ms; await yieldTurn(); },
-    serverUrl: async () => SERVER,
-    masterToken: async () => 'm'.repeat(40),
+  return upDependenciesFixture(root, {
+    events, humanWaitMs: 50, machineWaitMs: 200, controlPlaneAnswers: async () => true,
     status: async () => ({
       githubRepository: 'acme/shop',
       mergeWriter: { merger: 'control-plane' },
@@ -67,17 +61,13 @@ function dependencies(root: string, events: UpEvent[], w: UpWorld, over: Partial
     }),
     // No pull request is ever read: a gh pr or pulls call fails the run. GY-4123: preflight still views the repository.
     gh: async args => { if (args[0] === 'pr' || args.some(arg => /pulls/.test(arg))) throw new Error('gh read a pull request during up'); return { code: 0, stdout: '{}' }; },
-    git: async () => ({ code: 0, stdout: '', stderr: '' }), ensureDeployKey: async () => '/install/acme-shop/deploy-key',
-    controlPlaneAnswers: async () => true, operatorToken: async () => 'a'.repeat(40),
-    publishOnboarding: async () => ({ commit: COMMIT }),
-    fileOnboarding: async () => ({ key: 'GY-1' }),
+    publishOnboarding: async () => ({ commit: COMMIT }), fileOnboarding: async () => ({ key: 'GY-1' }),
     work: async () => { w.reads++; return [w.work.length > 1 ? w.work.shift() : w.work[0]]; },
     signIn: async () => `${SERVER}/#sign-in=${'s'.repeat(43)}`,
-    installDirectory: () => join(root, 'install'),
     cli: async args => ({ code: 0, stdout: args.includes('--apply') && args[0] === 'init' ? '{"delivery":{"workflows":[]}}' : '{}' }),
     loopCode: async () => cleanReading(),
     ...over,
-  };
+  });
 }
 
 const request = (): UpRequest => ({ repository: 'acme/shop', provider: 'compose', agent: true, master: 'claude' });

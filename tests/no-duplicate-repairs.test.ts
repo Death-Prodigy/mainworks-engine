@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { useTestStore } from './helpers/test-store.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { controlPlaneRecordPath, writeControlPlaneRecord } from '../src/deploy-watch.js';
 import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
@@ -43,12 +43,11 @@ test('e2e:no-duplicate-repairs — a stub loop through a control-plane upgrade s
   const effects = loopEffects({
     snapshot: fetchSnapshot,
     dispatch: async () => ({ pane: 'p1', epoch: 1 }),
-    mergeWriter: {
-      gate: { root, repository: mainworksRepository },
+    mergeWriter: mergeWriterReadsFixture({ gate: { root, repository: mainworksRepository },
       createWork: (input: unknown, key: string) => post(operatorToken, 'work', input, key),
       note: (item: Pick<Work, 'id' | 'key'>, text: string, key: string) =>
         post(coordinatorToken, `work/${item.id}/request`, { type: 'note', reason: text }, key),
-    } as unknown as MergeWriterReads,
+    }),
   });
 
   const state = emptyDaemonState(config);

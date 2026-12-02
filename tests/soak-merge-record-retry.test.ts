@@ -9,6 +9,7 @@ import { mergeWriterKeptQueue, mergeWriterKeptUnconfirmed, mergeWriterUnconfirme
 import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
 import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -79,8 +80,7 @@ class World {
   }
   ports(): MergeWriterReads {
     const world = this;
-    return {
-      baseBranch: 'main', now: this.now,
+    return mergeWriterReadsFixture({ now: this.now,
       fetch: async () => world.tip(),
       merge: async (head, baseTip) => { const mergeSha = sha(`merge:${head}:${baseTip}`); world.merges.set(mergeSha, head); return { mergeSha, files: ['src/app.ts'] }; },
       trial: async mergeSha => ({ build: [...world.submittedAt.keys()].some(n => failsTrial(n) && world.merges.get(mergeSha) === sha(`head${n}`)) ? 'fail' : 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1000, logTail: mergeSha, files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } }),
@@ -114,7 +114,7 @@ class World {
         }
         return { stored: key };
       },
-    };
+    });
   }
 }
 

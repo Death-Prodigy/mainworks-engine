@@ -12,7 +12,7 @@ import type { DaemonState } from '../src/daemon/state.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
-import { CycleWorld, cycleConfig, iso } from './helpers/merge-writer-cycle.js';
+import { CycleWorld, cycleConfig, iso, mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { slotsDirectoryVariable, withHeavyJob } from '../src/master/verification-slots.js';
 import { trialAffordableFiles } from '../src/merge-writer/trial.js';
 
@@ -38,7 +38,7 @@ class World extends CycleWorld {
   constructor(readonly count: number, readonly root: string) { super(1, start); }
   reads(): MergeWriterReads {
     const world = this;
-    return {
+    return mergeWriterReadsFixture({
       ...this.ports(),
       parallel: 2, cores: 8, memory: async () => null,
       // Each run's directory is real, but its completion is lost: the watcher's promise never settles.
@@ -49,7 +49,7 @@ class World extends CycleWorld {
         return { directory, mergeSha: spec.mergeSha, trial: () => new Promise<MergeTrialRun>(() => {}), detach: () => {}, cancel: () => { world.stopped.push(spec.key); } };
       },
       stopTrialRun: ref => { world.stopped.push(ref.directory); },
-    };
+    });
   }
 }
 

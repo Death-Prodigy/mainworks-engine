@@ -8,13 +8,13 @@ import { benchedHostAttention, readShardHosts, remoteShardSession, runShardsOnHo
 import { missingImageFault, trialContainerFault, trialFaultLine } from '../src/merge-writer/trial-load.js';
 import { runTrial, runTrialAttempt, TrialHostFaultError, TrialRunnerError } from '../src/merge-writer/trial.js';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { HostDroppedError } from '../src/merge-writer/remote-shards.js';
 import { reclaimJobLeftovers, reclaimMainworksLeftovers } from '../src/daemon/disk-headroom.js';
 import { trialContainerImage, trialImage } from '../src/merge-writer/trial-container.js';
 import { ensureTrialImage } from '../src/install/trial-image.js';
 import { fakeTransport } from '../src/install/transport.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { shardHosts, shardRepository } from './helpers/shard-hosts.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { patchEnv } from './helpers/env.js';
@@ -250,10 +250,9 @@ test(`${proof} — a batch gate whose every test machine drops its shard for a m
   const image = 'mainworks-trial:gy-4160';
   const local: string[] = [];
   const reading = (name: string) => ({ name, cores: 8, busy: 0, steal: 0, celsius: null, limit: 90, away: false });
-  const reads = {
-    baseBranch: 'main', now: Date.now, fetch: async () => 'a'.repeat(40),
-    git: async (args: string[]) => args[0] === 'ls-tree' ? ['one', 'two', 'three', 'four'].map(id => `${id}.json`).join('\n') : '',
-    trial: async (_commit: string, files: readonly string[], item: { criteria: { proofs: string[] }[] }) => {
+  const reads = mergeWriterReadsFixture({
+    git: async args => args[0] === 'ls-tree' ? ['one', 'two', 'three', 'four'].map(id => `${id}.json`).join('\n') : '',
+    trial: async (_commit, files, item) => {
       const proofs = item.criteria.flatMap(criterion => criterion.proofs);
       local.push(...proofs);
       return { build: 'pass', tests: { passed: 1, failed: [], files: files.length }, durationMs: 1, logTail: '', files: [], proofs: {},
@@ -262,13 +261,13 @@ test(`${proof} — a batch gate whose every test machine drops its shard for a m
     gate: {
       root: '/nowhere', repository: 'o/r',
       catalogHosts: async () => ({ hosts: [reading('host-a'), reading('host-b')], close: async () => {},
-        run: async (host: string) => {
+        run: async host => {
           await new Promise(resolve => setTimeout(resolve, host === 'host-a' ? 20 : 0));
           // The session's normalized reasons: a bench read before the step, and a fault the step hit.
           throw new HostDroppedError(host, host === 'host-a' ? `${host}: missing image ${image}` : `Trial-host fault: missing image ${image} (pull access denied)`);
         } }),
     },
-  } as unknown as MergeWriterReads;
+  });
   const result = await batchGatePorts({ ...reads, git: reads.git! }, []).diagnose('b'.repeat(40));
   assert.deepEqual(result.failed, [], `the gate's verdict is unchanged by the host fault: ${JSON.stringify(result.details)}`);
   assert.deepEqual([...local].sort(), ['e2e:four', 'e2e:one', 'e2e:three', 'e2e:two'], 'every dropped shard reruns on this machine');

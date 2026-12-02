@@ -11,6 +11,7 @@ import { daemonStateSchema } from '../src/daemon/state.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 
 // GY-4020: on 2026-11-27 the batch gate's revert of GY-4013 retried for over 20 minutes: its leased
@@ -53,9 +54,7 @@ test('integration:revert-lands-before-merges — merges that would push while th
   // The loop's state: its merge pushes wait on it while the gate holds a revert pending.
   const state = daemonStateSchema.parse({ version: 1, url: 'https://graphyard.example', repository }), held: (string[] | null)[] = [];
   let writerPushes: Promise<unknown> = Promise.resolve();
-  const reads = {
-    baseBranch: 'main', now: Date.now,
-    fetch: async () => { git(coordinator, 'fetch', '-q', 'origin', 'main'); return git(coordinator, 'rev-parse', 'origin/main'); },
+  const reads = mergeWriterReadsFixture({ fetch: async () => { git(coordinator, 'fetch', '-q', 'origin', 'main'); return git(coordinator, 'rev-parse', 'origin/main'); },
     git: async (args: string[], extra?: Record<string, string>) => execFileSync('git', ['-C', coordinator, ...args], { encoding: 'utf8', env: { ...env, ...extra } }),
     push: async (sha: string, baseTip: string) => {
       let result: 'pushed' | 'rejected' = 'pushed';
@@ -76,8 +75,7 @@ test('integration:revert-lands-before-merges — merges that would push while th
       return passing;
     },
     createWork: async () => ({ key: 'GY-3' }),
-    record: async () => undefined,
-  } as unknown as writer.MergeWriterReads & { git: NonNullable<writer.MergeWriterReads['git']> };
+  });
   const record: GateRecord = bootstrapGate(repository, verified);
   const ports = { ...batchGatePorts(reads, [culprit], () => null, state), checkpoint: async () => {},
     run: async (commit: string, checks: readonly string[]) => checks.map(entry => entry === 'affected' ? check : entry).filter(entry => entry === check && commit !== verified) };

@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord } from '../src/batch-gate.js';
 import { batchGateStep, fetchRefusalKey } from '../src/daemon/cycle-batch-gate.js';
-import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterIdle, mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { cycleConfig } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -57,10 +57,7 @@ test('unit:pipeline-gate-known-flaky-pinned — batchGateStep serializes its fet
   let pushing = false;
 
   const lockFile = join(checkout, '.git', 'refs', 'remotes', 'origin', 'main.lock');
-  const reads: MergeWriterReads = {
-    baseBranch: 'main',
-    parallel: 1,
-    now: Date.now,
+  const reads = mergeWriterReadsFixture({ parallel: 1,
     git: async args => git(checkout, ...args),
     fetch: async () => {
       if (pushing) fetchWhilePushing = true;
@@ -93,9 +90,8 @@ test('unit:pipeline-gate-known-flaky-pinned — batchGateStep serializes its fet
       try { git(checkout, 'merge-base', '--is-ancestor', sha, 'refs/remotes/origin/main'); return true; }
       catch { return false; }
     },
-    record: async () => undefined,
     gate: { root: checkout, repository },
-  };
+  });
 
   const config = cycleConfig({ repository, url: 'http://127.0.0.1:1', credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture',
     run: { mergeWriter: { deployKeyFile: join(root, 'unused-key'), parallel: 1 } },

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { gateLimitMs, runGate, type GatePorts, type GateRecord } from '../src/batch-gate.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
 import { gateCpuShares, trialCpuShares, trialLoad, trialStartOrder, trialStartWaiting } from '../src/merge-writer/trial-load.js';
-import { gateRecord } from './helpers/gate-world.js';
+import { gatePortsFixture, gateRecord } from './helpers/gate-world.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { until } from './helpers/until.js';
 
@@ -17,10 +17,7 @@ import { until } from './helpers/until.js';
 const verified = 'a'.repeat(40), tip = 'b'.repeat(40), newer = 'c'.repeat(40);
 const minute = 60_000;
 
-function gatePorts(run: GatePorts['run'], clock: { now: number }, waiting: () => boolean, fetch = async () => tip): GatePorts {
-  return { now: () => clock.now, fetch, landings: async () => [], files: async () => ['src/a.ts'], catalog: async () => [], core: async () => [],
-    run, waiting, revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }) };
-}
+const gatePorts = (run: GatePorts['run'], clock: { now: number }, waiting: () => boolean, fetch = async () => tip) => gatePortsFixture({ now: () => clock.now, fetch, run, waiting });
 
 test('integration:batch-gate-own-time — 40 minutes waiting for a slot and 30 of work stay inside the 45-minute bound, and the wait is kept on the record for a restart; the same 70 minutes of work time out', async () => {
   const clock = { now: Date.parse('2026-11-17T08:00:00Z') };

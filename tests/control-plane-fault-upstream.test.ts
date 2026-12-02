@@ -6,11 +6,11 @@ import { join } from 'node:path';
 import { runCycle } from '../src/daemon/cycle.js';
 import { upstreamFiler } from '../src/daemon/control-plane.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { controlPlaneRecordPath, writeControlPlaneRecord } from '../src/deploy-watch.js';
 import { masterPrompt } from '../src/master/harness.js';
 import { guideTopics } from '../src/guide.js';
 import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
 // GY-3233: a fault in Mainworks itself — a stuck control-plane upgrade, a loop step past its
@@ -28,7 +28,7 @@ async function install(fileUpstream?: DaemonEffects['fileUpstream']) {
   const effects = loopEffects({
     dispatch: async () => ({ pane: 'p1', epoch: 1 }),
     registry: () => new Promise(() => {}),
-    mergeWriter: { gate: { root, repository: 'owner/game' }, createWork: async (_input: unknown, key: string) => { local.push(key); return { key: 'GY-1' }; } } as unknown as MergeWriterReads,
+    mergeWriter: mergeWriterReadsFixture({ gate: { root, repository: 'owner/game' }, createWork: async (_input, key) => { local.push(key); return { key: 'GY-1' }; } }),
     ...(fileUpstream ? { fileUpstream } : {}),
   });
   return { root, effects, local, lines };

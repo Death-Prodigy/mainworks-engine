@@ -4,12 +4,12 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { cpuCelsius, cpuPressureStep } from '../src/daemon/cpu-pressure.js';
-import { mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import { loopEffects } from './helpers/loop-fixture.js';
 import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { cycleConfig } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 
@@ -34,8 +34,7 @@ test('e2e:heat-guard-ignores-spikes — with a fixture hwmon whose core spikes b
   const state = emptyDaemonState(config), start = Date.parse('2030-01-01T00:00:00Z');
   let clock = start;
   const now = () => clock, snapshot = { work: [], now: new Date(start).toISOString() };
-  const ports = { baseBranch: 'main', now, fetch: async () => 'a'.repeat(40), merge: async () => { throw new Error('nothing to merge'); }, trial: async () => { throw new Error('nothing to trial'); },
-    push: async () => 'pushed', holds: async () => false, record: async () => {}, parallel: 4, cores: 24 } as unknown as MergeWriterReads;
+  const ports = mergeWriterReadsFixture({ now, fetch: async () => 'a'.repeat(40), merge: async () => { throw new Error('nothing to merge'); }, trial: async () => { throw new Error('nothing to trial'); }, parallel: 4, cores: 24 });
   const effects = loopEffects({ cpuPressure: async () => ({ pressure: 'some avg10=20.00 avg60=20.00 avg300=20.00 total=1\n', stat: null, celsius: await cpuCelsius(sensors) }), mergeWriter: ports });
 
   // A minute of cycles five seconds apart; the core spikes to 99C on the last one, as a launch does.

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import {
   controlPlaneStep,
@@ -12,10 +13,10 @@ import {
   trialSandboxFaultItem,
 } from '../src/daemon/control-plane.js';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
+import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { gateFiledItem } from '../src/daemon/control-plane.js';
 import { bootstrapGate, runGate } from '../src/batch-gate.js';
 import { controlPlaneRecordPath, writeControlPlaneRecord } from '../src/deploy-watch.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MasterConfig } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import { mainworksRepository } from '../src/scenarios.js';
@@ -136,9 +137,7 @@ test('unit:one-repair-item-per-fault — flaky-check fault files no second item 
   const fileOnce = async (tip: string) => {
     const record = bootstrapGate(mainworksRepository, verified);
     let runs = 0;
-    const reads = {
-      now: () => clock,
-      baseBranch: 'main',
+    const reads = mergeWriterReadsFixture({ now: () => clock,
       fetch: async () => tip,
       git: async (args: string[]) => {
         if (args[0] === 'ls-tree') return '';
@@ -159,7 +158,7 @@ test('unit:one-repair-item-per-fault — flaky-check fault files no second item 
       gate: { root: '/unused', repository: mainworksRepository },
       createWork: board.createWork,
       note: board.note,
-    } as unknown as MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> };
+    } as unknown as MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> });
     const ports = batchGatePorts(reads, board.work());
     ports.landings = async () => [];
     ports.files = async () => ['tests/flaky.test.ts'];
@@ -175,15 +174,13 @@ test('unit:one-repair-item-per-fault — flaky-check fault files no second item 
   assert.equal(board.items[0]!.faultKey, `flake:${check}`);
 
   // 2. While GY-1 is open, filing again via ports.file adds a note and creates no second item.
-  const openReads = {
-    now: () => clock,
-    baseBranch: 'main',
+  const openReads = mergeWriterReadsFixture({ now: () => clock,
     fetch: async () => sha(3),
     git: async () => '',
     gate: { root: '/unused', repository: mainworksRepository },
     createWork: board.createWork,
     note: board.note,
-  } as unknown as MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> };
+  });
   await batchGatePorts(openReads, board.work()).file({
     key: `flake:${check}`,
     title: `Flaky check on main: ${check}`,

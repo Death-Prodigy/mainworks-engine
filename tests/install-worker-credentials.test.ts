@@ -7,7 +7,8 @@ import { gitRepo } from './helpers/git-repo.js';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type UpDependencies, type UpEvent, type UpRequest } from '../src/up.js';
+import { type UpEvent, type UpRequest } from '../src/up.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
 import { loadMasterConfig } from '../src/master/config.js';
 import { setupAgentEnvironments, type EnvironmentProbe } from '../src/master/environments.js';
 import { Vault, writeInstallRecord } from '../src/install/secrets.js';
@@ -133,7 +134,6 @@ test('unit:environments-reads-only-own-install-credentials — with two installs
 // --- up's accounts step (AC-2) -----------------------------------------------------------------
 
 const UP_SERVER = 'http://127.0.0.1:4310';
-const UP_ADMIN = 'a'.repeat(40);
 
 interface AccountsWorldOptions {
   /** Sleeps before the fleet folds and the account lines turn green. */
@@ -159,20 +159,12 @@ function accountsWorld(checkout: string, installDir: string, options: AccountsWo
     serving: { onboarding: { onboarded: true, fault: null, features: [] } },
     setup: { protection: 'checks', loop },
   });
-  const deps: UpDependencies = {
-    root: checkout, pollMs: 1, emit: event => events.push(event),
-    now: () => clock,
+  const deps = upDependenciesFixture(checkout, {
+    events, now: () => clock,
     sleep: async () => { clock += 1; if (clock >= (options.fleetAfterTicks ?? 2)) fleetReady = true; },
     humanWaitMs: 200, machineWaitMs: 300,
-    serverUrl: async () => installed ? UP_SERVER : null,
-    masterToken: async () => installed ? 'm'.repeat(40) : null,
-    operatorToken: async () => UP_ADMIN,
-    signIn: async () => null,
-    status: async () => installed ? status() : null,
-    installDirectory: () => installDir,
-    publishOnboarding: async () => null,
-    // The repository exists: the control-plane merger's preflight creates it only when missing.
-    gh: async () => ({ code: 0, stdout: '{}' }), git: async () => ({ code: 0, stdout: '', stderr: '' }),
+    serverUrl: async () => installed ? UP_SERVER : null, masterToken: async () => installed ? 'm'.repeat(40) : null,
+    signIn: async () => null, status: async () => installed ? status() : null, installDirectory: () => installDir,
     async cli(args) {
       calls.push(args);
       const joined = args.join(' ');
@@ -190,7 +182,7 @@ function accountsWorld(checkout: string, installDir: string, options: AccountsWo
       if (joined === 'master restart') { loop = true; return { code: 0, stdout: '{}' }; }
       return { code: 0, stdout: '{}' };
     },
-  };
+  });
   return {
     deps, calls, events,
     installWorker: async (id: string, value: string) => {

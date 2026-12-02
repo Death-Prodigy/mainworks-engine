@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { catalogHosts, readShardHosts, remoteShardSession, type ShardSshSession } from '../src/merge-writer/remote-shards.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { patchEnv } from './helpers/env.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
 
@@ -92,8 +92,7 @@ test('integration:remote-catalog-shard-resolves — a catalog shard on a test ma
   step('remote close');
   // A shard whose loader names a package nobody installed: the day's filed failure names that specifier.
   const session = remoteShardSession({ root, sha, image, run, deadline: Date.now() + 120_000 });
-  const reads = {
-    baseBranch: 'main', now: Date.now, fetch: async () => sha,
+  const reads = mergeWriterReadsFixture({ fetch: async () => sha,
     git: async (args: string[]) => args[0] === 'ls-tree' ? 'a.json\nb.json' : '',
     trial: async (_commit: string, files: readonly string[], item: { criteria: { proofs: string[] }[] }) => {
       const proofs = item.criteria.flatMap(criterion => criterion.proofs);
@@ -105,7 +104,7 @@ test('integration:remote-catalog-shard-resolves — a catalog shard on a test ma
         await session.run(host, index, cases.map(proof => `e2e/cases/${proof.slice(4)}.json`), () => ['node', '--import', 'not-installed-loader', '-e', '0'], 1);
         return [];
       } }) },
-  } as unknown as MergeWriterReads;
+  });
   const result = await batchGatePorts({ ...reads, git: reads.git! }, []).diagnose(sha);
   step('missing loader diagnosis');
   assert.deepEqual(result.failed, ['e2e-catalog']);

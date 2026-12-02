@@ -7,7 +7,7 @@ import type { Cycle } from '../src/daemon/cycle.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { TrialRunHandle } from '../src/merge-writer/trial-run.js';
 import type { Work } from '../src/model.js';
-import { CycleWorld, TrialRun, cycleConfig, iso } from './helpers/merge-writer-cycle.js';
+import { CycleWorld, TrialRun, cycleConfig, iso, mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { loopState } from './helpers/loop-fixture.js';
 import { until } from './helpers/until.js';
 
@@ -55,11 +55,8 @@ class RestartHoldWorld extends CycleWorld {
         },
       };
     };
-    return {
-      ...this.ports(),
-      parallel: 1,
-      cores: 8,
-      memory: async () => null,
+    return mergeWriterReadsFixture({
+      ...this.ports(), parallel: 1, cores: 8, memory: async () => null,
       launchTrialRun: spec => {
         const index = world.launched.length + 1;
         const run = new TrialRun(spec, `/runs/${spec.key}-${index}`);
@@ -81,7 +78,7 @@ class RestartHoldWorld extends CycleWorld {
           }
         }
       },
-    };
+    });
   }
 }
 
