@@ -10,7 +10,7 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { heavyRunLabel } from './helpers/run-tests.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
-import { mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import { cpuPressureStep, cpuWaiting, trialCapNow } from '../src/daemon/cpu-pressure.js';
 import type { TrialRunHandle } from '../src/merge-writer/trial-run.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
@@ -21,7 +21,7 @@ import { fleetCommand } from '../src/cli/master/fleet.js';
 import { acquireVerificationSlot, heavyJobLimit, heldSlots, hostHeavyJobsDirectory, readStrictCap, setStrictCap, slotsDirectoryVariable, verificationEnvironment, withHeavyJob } from '../src/master/verification-slots.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import { until } from './helpers/until.js';
-import { CycleWorld, iso } from './helpers/merge-writer-cycle.js';
+import { CycleWorld, iso, mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 
 // GY-3446: when another project on the host asks Mainworks to back off overnight (Huck: at most 2
 // trials, throttle at 80C), the master sets a temporary trial cap and heat limit for its install,
@@ -48,14 +48,13 @@ const status = (root: string, master: MasterConfig, now: number) =>
 /** Four due heads and the merge writer's detached trial runs, as tests/hot-trial-cap.test.ts drives them. */
 function world() {
   const live = new Set<string>(), launches: string[] = [], yard = new CycleWorld(4, start);
-  const reads: MergeWriterReads = {
-    ...yard.ports(), record: async () => {}, parallel: 4, cores: 24,
+  const reads = mergeWriterReadsFixture({ ...yard.ports(), record: async () => {}, parallel: 4, cores: 24,
     launchTrialRun: spec => {
       live.add(spec.key); launches.push(spec.key);
       return { directory: `/runs/${spec.key}`, mergeSha: spec.mergeSha, trial: () => new Promise<MergeTrialRun>(() => {}), detach: () => {}, cancel: () => { live.delete(spec.key); } } as TrialRunHandle;
     },
     stopTrialRun: () => {},
-  };
+  });
   return { live, launches, cycle: (config: MasterConfig, state: DaemonState, now: number) =>
     mergeWriterStep({ config, state, effects: { mergeWriter: reads, persist: async () => {}, rework: async () => {} }, now: () => now, snapshot: { work: yard.snapshot(), now: iso(now) }, performed: [] } as unknown as Cycle) };
 }

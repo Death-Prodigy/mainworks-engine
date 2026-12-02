@@ -10,10 +10,9 @@ import { reportTrialHostFault } from '../src/daemon/control-plane.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { loopEffects } from './helpers/loop-fixture.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { cycleConfig, trialFaultPorts, trialFixtureRepo } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, trialFaultPorts, trialFixtureRepo, mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import type { Store } from '../src/store.js';
 import type { Engine } from '../src/engine.js';
 import type { Principal, Work } from '../src/model.js';
@@ -84,7 +83,7 @@ const config = (repository: string, upstream = false) => cycleConfig({
 
 test('e2e:trial-network-fault-not-red — a non-Mainworks install files the trial-host fault upstream once per host, or raises one attention line; never into the managed repository', async () => {
   const local: string[] = [], filed: { key: string; title: string }[] = [], lines: string[] = [];
-  const mergeWriter = { createWork: async (_input: unknown, key: string) => { local.push(key); return { key: 'GY-1' }; } } as unknown as MergeWriterReads;
+  const mergeWriter = mergeWriterReadsFixture({ createWork: async (_input: unknown, key: string) => { local.push(key); return { key: 'GY-1' }; } });
   const fileUpstream: DaemonEffects['fileUpstream'] = async (input, key) => { filed.push({ key, title: input.title }); return { key: 'GY-900' }; };
   const withUpstream = { state: emptyDaemonState(config('owner/game', true)), effects: loopEffects({ mergeWriter, fileUpstream }), clock: Date.now(), log: (line: string) => lines.push(line), config: config('owner/game', true) };
   for (let cycle = 0; cycle < 3; cycle++) await reportTrialHostFault(withUpstream, host);

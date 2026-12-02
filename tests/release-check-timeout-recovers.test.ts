@@ -1,3 +1,4 @@
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
@@ -5,7 +6,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { bootstrapGate, catalogFits, gateRecordPath, readGateRecord, runGate, writeGateRecord, type GatePorts } from '../src/batch-gate.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -51,8 +51,7 @@ test('e2e:release-check-timeout-recovers — on a running test install a release
     lastOutcome: { tip: head, outcome: 'timeout', reason: 'past 45 minutes', finishedAt: new Date(start - 60_000).toISOString() },
   });
   const selections: string[][] = [];
-  const reads: MergeWriterReads = {
-    baseBranch: 'main', now: () => start, fetch: async () => head,
+  const reads = mergeWriterReadsFixture({ now: () => start, fetch: async () => head,
     git: async (args, extra) => execFileSync('git', ['-C', checkout, ...args], { env: { ...env, ...extra }, encoding: 'utf8' }),
     trial: async (_commit, files, item) => {
       const proofs = item.criteria.flatMap(criterion => criterion.proofs);
@@ -61,9 +60,9 @@ test('e2e:release-check-timeout-recovers — on a running test install a release
       return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: {},
         e2e: proofs.map(proof => ({ proof, case: proof.slice(4), executed: 1, failed: 0 })) } as unknown as MergeTrialRun;
     },
-    merge: async () => { throw new Error('unused'); }, push: async () => 'pushed', holds: async () => true, record: async () => {},
+    merge: async () => { throw new Error('unused'); }, holds: async () => true,
     gate: { root: checkout, repository },
-  };
+  });
   const cycle = { state: emptyDaemonState({ url: 'http://127.0.0.1:1', repository } as never), effects: { mergeWriter: reads } as never,
     snapshot: { work: [], now: new Date(start).toISOString() } as never, performed: [], now: () => start, log: () => {} };
   const step = await batchGateStep(cycle);

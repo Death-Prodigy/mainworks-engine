@@ -11,7 +11,7 @@ import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { loopEffects } from './helpers/loop-fixture.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
 import type { MasterConfig } from '../src/master/profiles.js';
-import { cycleConfig, ledgerRow } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, ledgerRow, mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import { relandItemFor, runServeRevert, selectServeCulprit, serveRangeCommits, type RelandInput, type ServeRevertPorts } from '../src/merge-writer/serve-revert.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
@@ -279,8 +279,7 @@ test('unit:serve-revert — the loop step drives the production path: the served
   const tried: unknown[] = [], filed: RelandInput[] = [];
   // The loop's own ports over the temporary origin: real git and the served.json fixture through
   // the serve record the deploy unit writes, a capturing trial, and a leased push to the origin.
-  const reads: MergeWriterReads = {
-    baseBranch: 'main', now: () => start,
+  const reads = mergeWriterReadsFixture({ now: () => start,
     git: async (args, extra) => gitEnv(coordinator, ['-C', coordinator, ...args], extra ?? {}),
     fetch: async () => { git(coordinator, 'fetch', '-q', '--no-tags', 'origin', 'main'); return git(coordinator, 'rev-parse', 'origin/main'); },
     merge: async () => { throw new Error('no merge in the serve-revert loop test'); },
@@ -290,11 +289,9 @@ test('unit:serve-revert — the loop step drives the production path: the served
       git(coordinator, 'push', '-q', 'origin', `${revertSha}:main`);
       return 'pushed';
     },
-    holds: async () => false,
-    record: async () => {},
     serveRecord: async () => { const record = readServeRecord(servedFile); return record?.commit ? { commit: record.commit, check: record.check ?? null } : null; },
     createWork: async input => { filed.push(input); return { key: 'GY-3003' }; },
-  };
+  });
   const effects = loopEffects({ mergeWriter: reads });
   const state = emptyDaemonState(config);
   const cycle = () => ({ state, effects, now: () => start, snapshot: { work, now: new Date(start).toISOString() }, performed: [] as never[] }) as unknown as Cycle;
@@ -342,8 +339,7 @@ test('unit:serve-revert — the loop step drives the production path: the served
 /** The loop's ports over a fixture with a mutable clock, a counted fetch and a stubbed trial. */
 function loopReads(coordinator: string, origin: string, servedFile: string, state: { nowMs: number; fetches: number },
   trial: (item: unknown) => Promise<MergeTrialRun> | MergeTrialRun, tried: unknown[], filed: RelandInput[]): MergeWriterReads {
-  return {
-    baseBranch: 'main', now: () => state.nowMs,
+  return mergeWriterReadsFixture({ now: () => state.nowMs,
     git: async (args, extra) => gitEnv(coordinator, ['-C', coordinator, ...args], extra ?? {}),
     fetch: async () => { state.fetches++; git(coordinator, 'fetch', '-q', '--no-tags', 'origin', 'main'); return git(coordinator, 'rev-parse', 'origin/main'); },
     merge: async () => { throw new Error('no merge in the serve-revert retry test'); },
@@ -353,11 +349,9 @@ function loopReads(coordinator: string, origin: string, servedFile: string, stat
       git(coordinator, 'push', '-q', 'origin', `${revertSha}:main`);
       return 'pushed';
     },
-    holds: async () => false,
-    record: async () => {},
     serveRecord: async () => { const record = readServeRecord(servedFile); return record?.commit ? { commit: record.commit, check: record.check ?? null } : null; },
     createWork: async input => { filed.push(input); return { key: 'GY-3003' }; },
-  };
+  });
 }
 
 function loopState(config: MasterConfig, clock: { nowMs: number }) {

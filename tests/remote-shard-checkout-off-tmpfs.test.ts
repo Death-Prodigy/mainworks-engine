@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { catalogHosts, readShardHosts, type HostReading, type ShardSshSession } from '../src/merge-writer/remote-shards.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { patchEnv } from './helpers/env.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { shardHosts, shardRepository, type ShardHostsFixture } from './helpers/shard-hosts.js';
 
@@ -44,8 +44,7 @@ before(async () => {
 after(() => restoreEnv?.());
 
 /** A catalog of the two cases, read as the diagnostics read it; the local lane only records what it ran. */
-const diagnostics = (sha: string, readings: readonly HostReading[], local: string[], placed: Record<string, string[]>) => ({
-  baseBranch: 'main', now: Date.now, fetch: async () => sha,
+const diagnostics = (sha: string, readings: readonly HostReading[], local: string[], placed: Record<string, string[]>) => mergeWriterReadsFixture({ fetch: async () => sha,
   git: async (args: string[]) => args[0] === 'ls-tree' ? 'on-disk.json\nneeds-sandbox.json'
     : args[1]?.endsWith(':e2e/cases/needs-sandbox.json') ? JSON.stringify({ id: 'needs-sandbox', tags: ['sandbox'], steps: [{ kind: 'command', run: 'true' }] }) : '',
   trial: async (_commit: string, files: readonly string[], item: { criteria: { proofs: string[] }[] }) => {
@@ -59,7 +58,7 @@ const diagnostics = (sha: string, readings: readonly HostReading[], local: strin
       (placed[host] ??= []).push(...cases);
       return cases.map(proof => ({ proof, case: proof.slice(4), executed: 1, failed: 0 }));
     } }) },
-}) as unknown as MergeWriterReads;
+});
 
 test('integration:remote-shard-checkout-off-tmpfs — a remote catalog shard checks out on the host\'s disk, not its tmpfs /tmp, and a case needing the sandbox runs only on a host whose probe says it works there, else on this machine', { timeout: 300_000 }, async () => {
   const { root, sha } = await shardRepository('remote-shard-off-tmpfs-project', [], {

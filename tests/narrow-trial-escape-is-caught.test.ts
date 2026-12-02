@@ -6,10 +6,10 @@ import { join } from 'node:path';
 import { changedDeclarations, changedExports, dependencyMap, listTestFiles, repositoryRoot, selectAffected } from '../scripts/ci-tests.mjs';
 import { bootstrapGate, runGate } from '../src/batch-gate.js';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 
 // GY-3750: an item's trial of a body-only change runs only the tests importing what it reaches, so
@@ -60,9 +60,7 @@ test('e2e:narrow-trial-escape-is-caught — a body-only change whose trial selec
   // The release check's trial: the selection the gate makes today (no importer narrowing), each selected test really run on the commit.
   const ran: { commit: string; files: string[] }[] = [];
   let checkouts = 0;
-  const reads: MergeWriterReads = {
-    baseBranch: 'main', now: Date.now,
-    fetch: async () => { git(coordinator, 'fetch', '-q', 'origin', 'main'); return git(coordinator, 'rev-parse', 'origin/main'); },
+  const reads = mergeWriterReadsFixture({ fetch: async () => { git(coordinator, 'fetch', '-q', 'origin', 'main'); return git(coordinator, 'rev-parse', 'origin/main'); },
     git: async (args, extra) => execFileSync('git', ['-C', coordinator, ...args], { encoding: 'utf8', env: { ...env, ...extra } }),
     merge: async () => { throw new Error('unused'); },
     trial: async (commit, files, trialItem, baseTip) => {
@@ -78,9 +76,8 @@ test('e2e:narrow-trial-escape-is-caught — a body-only change whose trial selec
     },
     push: async (sha, baseTip) => { git(coordinator, 'push', '-q', `--force-with-lease=main:${baseTip}`, 'origin', `${sha}:main`); return 'pushed'; },
     holds: async () => true,
-    record: async () => undefined,
     createWork: async () => ({ key: 'GY-100' }),
-  };
+  });
   const ports = batchGatePorts({ ...reads, git: reads.git! }, [item('GY-1', ['e2e:case-1']), item('GY-2', ['e2e:case-2'])], () => verified);
   const outcome = await runGate(ports, bootstrapGate('owner/project', verified));
 

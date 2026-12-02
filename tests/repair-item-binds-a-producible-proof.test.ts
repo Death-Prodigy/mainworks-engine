@@ -14,6 +14,7 @@ import { requiredProofFailure, runMergeTrial } from '../src/merge-writer/executo
 import type { Work } from '../src/model.js';
 import { mainworksRepository } from '../src/scenarios.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } as NodeJS.ProcessEnv;
@@ -55,9 +56,7 @@ test('unit:repair-item-binds-a-producible-proof — a project with only declared
   const repository = 'inspecthoa/hwd-backend';
   const filings: { item: ReturnType<typeof gateFiledItem>; key: string }[] = [];
   let e2eRuns = 0;
-  const reads = {
-    baseBranch: 'main',
-    now: () => Date.parse('2030-04-01T00:00:00Z'),
+  const reads = mergeWriterReadsFixture({ now: () => Date.parse('2030-04-01T00:00:00Z'),
     fetch: async () => { git(coordinator, 'fetch', '-q', 'origin', 'main'); return git(coordinator, 'rev-parse', 'origin/main'); },
     git: async (args: readonly string[]) => execFileSync('git', ['-C', coordinator, ...args], { encoding: 'utf8', env }),
     trial: async () => {
@@ -75,7 +74,7 @@ test('unit:repair-item-binds-a-producible-proof — a project with only declared
     },
     createWork: async (item: ReturnType<typeof gateFiledItem>, key: string) => { filings.push({ item, key }); return { key: `GY-${filings.length + 10}` }; },
     gate: { root: coordinator, repository },
-  } as unknown as MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> };
+  } as unknown as MergeWriterReads & { git: NonNullable<MergeWriterReads['git']> });
 
   const outcome = await runGate(batchGatePorts(reads, []), { ...bootstrapGate(repository, verified), catalogMs: 60_000 });
   assert.equal(outcome.outcome, 'verified', JSON.stringify(outcome));

@@ -10,14 +10,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runCycle, standingStepFailures, stepTimeoutMs } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { loopEffects } from './helpers/loop-fixture.js';
-import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterIdle, mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { WorkerProfile } from '../src/master/profiles.js';
 import { trialRunsDirectory, stopTrialRun } from '../src/merge-writer/trial-run.js';
 import { pipelineWorld } from './helpers/pipeline-world.js';
 import { until } from './helpers/until.js';
 import { workFixture } from './helpers/work-fixture.js';
-import { cycleConfig, iso, mergePortsFixture, sha, testStageItem } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, iso, mergePortsFixture, sha, testStageItem, mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 
 const start = Date.parse('2030-04-01T00:00:00Z');
 const tip = sha('main-tip');
@@ -41,11 +41,10 @@ test('unit:timed-out-step-is-not-reentered — a merge step whose body takes thr
     id: `w3-${n}`, key: `GY-3${n}`, title: 'Delivered', stage: 'done', epoch: n,
     sessions: [{ id: `w1-principal:${n}`, kind: 'implementation', principal: 'w1-principal', epoch: n, runtime: 'claude', host: 'machine-a', workspace: null, tab: null, pane: `p${n}`, agentName: 'agent-w1', role: null, head: null, attach: null, transcript: null, subject: `GY-3${n}: Delivered`, startedAt: iso(start), updatedAt: iso(start), endedAt: null, state: 'running', outcome: null }],
   });
-  const reads: MergeWriterReads = {
-    ...mergePortsFixture({ now: () => clock, fetch: async () => tip,
+  const reads = mergeWriterReadsFixture({ ...mergePortsFixture({ now: () => clock, fetch: async () => tip,
       trial: async () => ({ build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } }) }),
     memory: () => { mergeEntries += 1; return mergeEntries === 1 ? mergeBody : Promise.resolve(null); },
-  };
+  });
   const effects = loopEffects({
     snapshot: async () => ({ work: [doneItem(++snapshotCount)], now: iso(clock) }),
     credentials: async () => ({ w1: { available: true, reason: null } }),
@@ -102,10 +101,9 @@ test('unit:a-flying-head-is-not-started-twice — a head offered twice in overla
   const ports = mergePortsFixture({ now: () => start, fetch: async () => tip,
     trial: async () => { trials += 1; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } }; },
     record: async (_target, event) => { events.push(event); } });
-  const reads: MergeWriterReads = {
-    ...ports,
+  const reads = mergeWriterReadsFixture({ ...ports,
     memory: () => { serveCalls += 1; return gate; },
-  };
+  });
   const state = emptyDaemonState(config);
   const effects = loopEffects({ snapshot: async () => ({ work: [work], now: iso(start) }), mergeWriter: reads });
   const makeCycle = () => ({
