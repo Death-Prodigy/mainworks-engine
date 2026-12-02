@@ -102,8 +102,19 @@ for (let run = 0; run < repeatCount; run++) {
     await save();
     await expect(page.getByRole('status')).toContainText('Lead is restarting…');
     const beforeReturnDrop = await reconnects();
+    // The reconnect count records the close, not the new stream's readiness. Wait for its
+    // hello before testing the rendered mode; a closed upgrade can retry without a hello.
+    const returned = page.waitForEvent('websocket', {
+      predicate: async socket => {
+        if (new URL(socket.url()).pathname !== '/api/terminal') return false;
+        return socket.waitForEvent('framereceived', {
+          predicate: ({ payload }) => typeof payload === 'string' && JSON.parse(payload).type === 'hello',
+        }).then(() => true, () => false);
+      },
+    });
     await server.dropTerminals();
     await expect.poll(reconnects, settled).toBe(beforeReturnDrop + 1);
+    await returned;
     await expect(page.locator('.live-terminal')).toHaveAttribute('data-terminal', 'control');
 
     current.master.pane = 'w1:returned';
