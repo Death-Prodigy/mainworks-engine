@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
@@ -29,6 +29,7 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { until } from './helpers/until.js';
 import { apiOk } from './helpers/api.js';
+import { serveRecordPath } from '../src/serve-app.js';
 
 // GY-3331: a product reviewer that cannot reach the app records could not run — never changes
 // requested. The launch hands the session the connection a worker's gets plus a browser tool; a
@@ -195,6 +196,7 @@ test('e2e:product-review-environment — a reviewer that reports it could not re
 });
 
 test('e2e:product-review-environment — an unconfigured install with e2e.serve declared hands the reviewer the served head, and it reaches it', async () => {
+  await writeFile(serveRecordPath(root), JSON.stringify({ commit: null, url: 'http://127.0.0.1:1', failed: headA, reason: 'previous local app failed', at: now() }));
   const work = await insert(productItem('GY-9505', headB));
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -216,6 +218,7 @@ test('e2e:product-review-environment — an unconfigured install with e2e.serve 
   const record = await settledRecord(launched.review);
   assert.equal(record.verdict?.state, 'APPROVED');
   await until(async () => !(await fetch(`http://127.0.0.1:${servePort}/healthz`).then(() => true, () => false)), 'the served head to stop', 10_000, 25);
+  await rm(serveRecordPath(root), { force: true });
 });
 
 test('e2e:product-review-environment — an install with neither serving nor a serve command owes no walkthrough, and the review completes', async () => {

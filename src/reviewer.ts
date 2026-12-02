@@ -987,7 +987,7 @@ export async function launchReview(root: string, work: Work, profileName: string
           prepared.environment.GRAPHYARD_CLI = prepared.environment.MAINWORKS_CLI = cli;
           if (work.preview?.state !== 'running') {
             const report = await servingReport(root, config.repository, config.baseBranch, args => Promise.resolve(run('git', ['-C', root, ...args])).then(String)).catch(() => null);
-            if (!report?.serve?.url) {
+            if (!report?.serve?.url || report.unconfigured || report.serve.failure) {
               const declared = await headServeDeclaration(root, binding.sha, dependencies.run);
               const prepareLocalServe = async () => {
                 if (!existsSync(checkout.worktree)) await run('git', ['-C', root, 'worktree', 'add', '--detach', checkout.worktree, binding.sha]);
