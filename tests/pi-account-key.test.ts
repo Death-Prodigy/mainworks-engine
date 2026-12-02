@@ -1,13 +1,13 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, realpath, stat } from 'node:fs/promises';
 import { patchEnv } from './helpers/env.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { needsSmoke, selectFleetSession, type FleetProbe } from '../src/fleet.js';
 import { inspectProfileAccounts } from '../src/master/environments.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { RegistryError, chooseSession, endRegistrySession, fleetView, recordRunOutcome, smokeRetestMs, unjudgedHoldMs, type FleetSession } from '../src/model/registry.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
 import { looksLikeSecret } from '../src/model/registry-keys.js';
@@ -15,7 +15,6 @@ import { accountKeyEnvironment } from '../src/runner/roles.js';
 import { registryCommand } from '../src/cli/master-registry.js';
 import { clearRuns } from '../src/runner/registry.js';
 import type { FilesystemProbe } from '../src/install/worktree-root.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { piHome as createPiHome, piMemoryRegistry, piRegistry, piRegistryApply, writePiStub } from './helpers/pi-fixture.js';
 // Time-bomb allowance (GY-1694): the 2026-09-25/26 instants are past and are the explicit `at` handed, with offsets, to recordRunOutcome, chooseSession and needsSmoke; Date.now() stamps and judges only real-clock records.
 
@@ -28,9 +27,6 @@ import { piHome as createPiHome, piMemoryRegistry, piRegistry, piRegistryApply, 
  * it; and two consecutive runs of a role that end without a result hold it from that role for an hour.
  */
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-const coordinatorToken = 'coordinator-token-'.padEnd(40, 'x');
-const coordinatorStatus = (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch;
 const durable: FilesystemProbe = async path => ({ probed: path, volatile: null, freeBytes: 200e9 });
 const scratch = await realpath(await temporaryDirectory('pi-key'));
 // A key in the test's own environment would reach every run it starts, so the keyless case is keyless.
@@ -40,9 +36,7 @@ after(() => { clearRuns(); restoreKey(); });
 async function installation() {
   const root = join(scratch, `repository-${crypto.randomUUID().slice(0, 8)}`), credentials = join(root, '..', `credentials-${crypto.randomUUID().slice(0, 8)}`);
   await mkdir(credentials, { mode: 0o700 });
-  const { git } = await gitRepo({ root, files: { 'README.md': 'pi account key\n' }, message: 'initial' });
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'workspace', run: { worktreeRoot: join(root, '..', 'worktrees') } }, coordinatorStatus, { probe: durable });
+  await installedMaster('pi-account-key', { repository: { root, files: { 'README.md': 'pi account key\n' }, message: 'initial' }, input: { credentialDirectory: credentials, herdrWorkspace: 'workspace', run: { worktreeRoot: join(root, '..', 'worktrees') } }, dependencies: { probe: durable } });
   return { root, credentials, config: await loadMasterConfig(root) };
 }
 

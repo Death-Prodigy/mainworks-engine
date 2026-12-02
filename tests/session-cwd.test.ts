@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { pendingHeadless } from './helpers/pending-review.js';
 // GY-866: no session Mainworks launches starts where the master starts. Every role's launch is
 // built here the way the loop builds it — the real launch functions against a stubbed Herdr — and
@@ -14,14 +15,13 @@ import { dirname, join, resolve, sep } from 'node:path';
 import type { Work } from '../src/model.js';
 import { bwrapOnPath, readOnlyMountWrapper } from '../src/master/confinement.js';
 import { dataDirectory, worktreeRoot } from '../src/install/worktree-root.js';
-import { atomicPrivateWrite, loadMasterConfig, saveProducerProfile, setupMaster } from '../src/master/config.js';
+import { atomicPrivateWrite, loadMasterConfig, saveProducerProfile } from '../src/master/config.js';
 import { dispatchWork } from '../src/master/dispatch.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
 import { launchProducer, readProducerLedger } from '../src/producer.js';
 import { launchReview, saveReviewerProfile } from '../src/reviewer.js';
 import { expandTypedCommand, startedAtOnce } from './helpers/launch-shell.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { recordedRuns } from './helpers/headless-runs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -30,7 +30,6 @@ import { observationFixture } from './helpers/observation-fixture.js';
 const sha40 = (label: string) => label.replace(/[^a-f0-9]/g, '0').padEnd(40, 'f').slice(0, 40);
 const H = sha40('a1'), B = sha40('b1');
 const at = '2026-09-24T10:00:00.000Z';
-const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
 const registerLaunch = async () => ({ launch: 'fixture-launch' });
 
 function work(overrides: Partial<Work> = {}): Work {
@@ -48,17 +47,14 @@ const ready = () => work({ stage: 'ready', submission: null, candidate: null, ob
  * pointed at its own temporary directory. The repository holds one commit.
  */
 async function installed() {
-  const { root: directory, git } = await gitRepo({ label: 'session-cwd' });
-  const credentials = await temporaryDirectory('session-cwd-credentials');
+  const directory = await temporaryDirectory('session-cwd');
   await writeFile(join(directory, '.gitignore'), '.graphyard/\n');
   await mkdir(join(directory, 'src'), { recursive: true });
   await mkdir(join(directory, 'tests'), { recursive: true });
   await mkdir(join(directory, 'bin'), { recursive: true });
   await writeFile(join(directory, 'src', 'loop.ts'), 'export const loop = 1;\n');
   await writeFile(join(directory, 'bin', 'graphyard.mjs'), '#!/usr/bin/env node\n');
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  await setupMaster(directory, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: join(directory, 'bin', 'graphyard.mjs'), credentialDirectory: credentials, herdrWorkspace: 'wC' }, coordinatorStatus as typeof fetch);
-  const token = async (name: string) => { const file = join(credentials, `${name}.token`); await writeFile(file, `${name}-token-`.padEnd(40, 'x'), { mode: 0o600 }); return file; };
+  const { git, token } = await installedMaster('session-cwd', { repository: { root: directory }, input: { cliPath: join(directory, 'bin', 'graphyard.mjs'), herdrWorkspace: 'wC' } });
   const config = await loadMasterConfig(directory);
   // Session checkouts go to a durable root of the fixture's own, outside the data directory's shared
   // worktrees/, so a reclaim pass never sweeps the neighbouring roots every other run left there.

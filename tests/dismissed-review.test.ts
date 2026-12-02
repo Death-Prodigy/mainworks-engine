@@ -1,20 +1,18 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { launchReview, pendingHeadless } from './helpers/pending-review.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { gitRepo } from './helpers/git-repo.js';
 import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
 import { liveReviewRequest } from '../src/model/dispatch.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
 import { readReviewLedger, reconcileReviews, reviewCommand, saveReviewerProfile } from '../src/reviewer.js';
 import { sessionRetry, sessionRetryBaseMs, sessionRetryLimit } from '../src/producer.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
@@ -23,7 +21,6 @@ import { observationFixture } from './helpers/observation-fixture.js';
 // Each test is named for the proof it produces: integration:dismissed-review-relaunches and
 // integration:master-review-forces-attempt.
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const sha40 = (label: string) => label.replace(/[^a-f0-9]/g, '0').padEnd(40, 'f').slice(0, 40);
 const H = sha40('a1'), H2 = sha40('a2'), B = sha40('b1');
 const clock = Date.parse('2026-09-21T01:22:07.000Z');
@@ -56,10 +53,7 @@ function reviewerProbe(host: string | undefined) {
 }
 
 async function reviewerRoot() {
-  const { root, git } = await gitRepo({ label: 'dismissed' }), credentialDirectory = await temporaryDirectory('dismissed-credentials');
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'wE' }, coordinatorStatus as typeof fetch);
+  const { root, credentialDirectory } = await installedMaster('dismissed', { input: { herdrWorkspace: 'wE' } });
   await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
   return { root, credentialDirectory, config: await loadMasterConfig(root) };
 }

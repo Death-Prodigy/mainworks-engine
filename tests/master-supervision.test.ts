@@ -1,3 +1,4 @@
+import { installedMaster, coordinatorStatus } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import { patchEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
@@ -35,7 +36,6 @@ import { loopConfig, loopState } from './helpers/loop-fixture.js';
 
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const coordinatorToken = 'coordinator-token-'.padEnd(40, 'x');
-const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
 const source = (name: string) => readFileSync(fileURLToPath(new URL(`../src/${name}`, import.meta.url)), 'utf8');
 // The master's source: every module under src/master/ (GY-177).
 const masterSource = () => readdirSync(fileURLToPath(new URL('../src/master', import.meta.url))).filter(name => name.endsWith('.ts')).sort().map(name => source(`master/${name}`)).join('\n');
@@ -88,12 +88,9 @@ const changes = (calls: string[][]) => calls.filter(call => call[0] === 'systemc
 const fileState = async (path: string) => { try { const info = await stat(path); return { size: info.size, mtimeMs: info.mtimeMs, ino: info.ino }; } catch { return null; } };
 
 test('integration:setup-installs-supervisor — setup writes, enables and starts the loop unit, and a second run changes nothing', async () => {
-  const root = await repository();
-  const credentialDirectory = await temporaryDirectory('supervision-credentials');
   const home = await temporaryDirectory('supervision-home');
   const first = hostStub();
-  const setup = await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory, run: { intervalSeconds: 20 }, installSupervisor: true },
-    coordinatorStatus as typeof fetch, { supervisorHost: { ...first.host, home } });
+  const { root, credentialDirectory, setup } = await installedMaster('supervision', { input: { run: { intervalSeconds: 20 }, installSupervisor: true }, dependencies: { supervisorHost: { ...first.host, home } } });
 
   // The unit is written from this installation, not copied from an example.
   const unitPath = join(home, '.config/systemd/user', loopUnit);

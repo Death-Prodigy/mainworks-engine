@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -5,21 +6,16 @@ import { chmod, rename, stat, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 
 // GY-3349: a master.json saved at a wider mode by its owner is set back to 0600 with one log line,
 // by the loop's config load and by `master status`, instead of failing every cycle and command.
 const source = fileURLToPath(new URL('..', import.meta.url));
-const coordinator = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
 const mode = async (file: string) => (await stat(file)).mode & 0o777;
 
 test('master.json at 0644 is repaired to 0600 by the loop config load and master status; a symlink is refused', async () => {
-  const { root, git } = await gitRepo({ label: 'master-json-mode' }), credentials = await temporaryDirectory('master-json-mode-cred');
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   // An unreachable server: `master status` reports it rather than failing, so only the config read decides.
-  await setupMaster(root, { url: 'http://127.0.0.1:9', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: join(source, 'bin/graphyard.mjs'), credentialDirectory: credentials, herdrWorkspace: 'wE' }, coordinator as typeof fetch);
+  const { root } = await installedMaster('master-json-mode', { input: { url: 'http://127.0.0.1:9', cliPath: join(source, 'bin/graphyard.mjs'), herdrWorkspace: 'wE' } });
   const file = join(root, '.graphyard/master.json');
 
   await chmod(file, 0o644);

@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -5,8 +6,6 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicPrivateWrite, loadStoredMasterConfig, setupMaster } from '../src/master/config.js';
 import { loopConfig } from './helpers/loop-fixture.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
 
 // GY-1918: `master init` rebuilt .graphyard/master.json field by field and dropped every field its
 // own list did not name — the operator-agent and approver identities `master autonomy --apply`
@@ -20,11 +19,6 @@ const coordinatorToken = 'coordinator-token-'.padEnd(40, 'x');
 const rerunToken = 'rerun-token-'.padEnd(40, 'y');
 const config = (root: string) => join(root, '.graphyard/master.json');
 
-async function repository() {
-  const root = await temporaryDirectory('master-init-keep');
-  (await gitRepo({ root })).git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  return root;
-}
 const coordinatorStatus = (overrides: Record<string, unknown> = {}) => async () =>
   new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, ...overrides }));
 
@@ -37,8 +31,7 @@ async function applyAutonomyIdentities(root: string, credentials: string, extra:
 }
 
 test('unit:master-init-keeps-identities — a master init rerun keeps the operator-agent identity byte-equal while updating the fields init owns', async () => {
-  const root = await repository(); const credentials = await temporaryDirectory('master-init-credentials');
-  await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory: credentials, hostId: 'machine-a' }, coordinatorStatus() as typeof fetch);
+  const { root, credentials } = await installedMaster('master-init-keep', { input: { hostId: 'machine-a' } });
   await applyAutonomyIdentities(root, credentials);
   const before = JSON.parse(await readFile(config(root), 'utf8'));
   assert.equal(before.supervision, 'autonomous');
@@ -63,8 +56,7 @@ test('unit:master-init-keeps-identities — a master init rerun keeps the operat
 });
 
 test('unit:master-init-keeps-unowned-fields — every previous field init does not set survives the re-init, so no command-written field is dropped', async () => {
-  const root = await repository(); const credentials = await temporaryDirectory('master-init-unowned');
-  await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory: credentials }, coordinatorStatus() as typeof fetch);
+  const { root, credentials } = await installedMaster('master-init-keep');
   // Fields other commands write, none of which setupMaster names: supervised mode and the operator
   // login (`up --local`), the environment inventory and account pinning (`master environments`),
   // the upstream filing target, the invariant thresholds, delivery-speed targets and the review cap.

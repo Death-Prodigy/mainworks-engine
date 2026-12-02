@@ -1,12 +1,12 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { masterRunSchema } from '../src/master/profiles.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
-import { loadMasterConfig, saveProducerProfile, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig, saveProducerProfile } from '../src/master/config.js';
 import { loopConfig } from './helpers/loop-fixture.js';
 import { launchProducer, readProducerLedger, reconcileProducers } from '../src/producer.js';
 import { narrowRoleRuntime, piRuntimeSchema } from '../src/runner/payloads.js';
@@ -14,7 +14,6 @@ import { clearRuns } from '../src/runner/registry.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
 import type { FilesystemProbe } from '../src/install/worktree-root.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { patchEnv } from './helpers/env.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -27,9 +26,7 @@ import { writePiExtensionStub } from './helpers/pi-fixture.js';
 // JSONL — and what the run submitted is applied through the control-plane routes with the role's
 // own credential. Without the setting it launches in Herdr as today.
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
-const coordinatorToken = 'coordinator-token-'.padEnd(40, 'x'), producerToken = 'producer-token-'.padEnd(40, 'x');
-const coordinatorStatus = (async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }))) as typeof fetch;
+const producerToken = 'producer-token-'.padEnd(40, 'x');
 const H = 'c'.repeat(40), B = 'd'.repeat(40);
 const durable: FilesystemProbe = async path => ({ probed: path, volatile: null, freeBytes: 200e9 });
 
@@ -37,9 +34,7 @@ async function installation(runtimes?: { producer?: 'herdr' | 'pi' }) {
   const scratch = await realpath(await temporaryDirectory('pi-roles'));
   const root = join(scratch, 'repository'), credentials = join(scratch, 'credentials'), managed = join(scratch, 'data', 'worktrees');
   await mkdir(credentials, { mode: 0o700 });
-  const { git } = await gitRepo({ root, files: { 'README.md': 'narrow roles\n' }, message: 'initial' });
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'workspace', run: { worktreeRoot: managed } }, coordinatorStatus, { probe: durable });
+  await installedMaster('pi-narrow-roles', { repository: { root, files: { 'README.md': 'narrow roles\n' }, message: 'initial' }, input: { credentialDirectory: credentials, herdrWorkspace: 'workspace', run: { worktreeRoot: managed } }, dependencies: { probe: durable } });
   const producerFile = join(credentials, 'producer.token');
   await writeFile(producerFile, producerToken, { mode: 0o600 });
   await saveProducerProfile(root, { name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'codex', credentialFile: producerFile }, async () => ({ actor: { id: 'proof-runner', role: 'producer', proofs: ['unit:*', 'integration:*'] } }));

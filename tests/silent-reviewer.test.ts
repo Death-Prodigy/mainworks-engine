@@ -1,10 +1,10 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { saveReviewLedger } from '../src/reviewer.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { type MasterConfig } from '../src/master/profiles.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
 import { readReviewLedger, reconcileReviews, reviewRecordSchema, reviewVerdictReminderMs, saveReviewerProfile, silentReviewReason, type ReviewLedger, type ReviewRecord } from '../src/reviewer.js';
@@ -13,8 +13,6 @@ import type { Observation, Work } from '../src/model.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
-import { gitRepo } from './helpers/git-repo.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3164 AC-2: a review session that has posted no verdict and changed no output for
@@ -24,16 +22,12 @@ import { workFixture } from './helpers/work-fixture.js';
 // arms idleSince), the output that resets the bound, the done/idle/blocked session that keeps its
 // GY-193 reminder-and-grace path, and the verdict that settles a session however silent it looked.
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const sha40 = (label: string) => label.replace(/[^a-f0-9]/g, '0').padEnd(40, 'f').slice(0, 40);
 const H = sha40('a1'), B = sha40('b1');
 const iso = (at: number) => new Date(at).toISOString();
-const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
 
 async function boundMaster(twoProfiles = false) {
-  const { root, git } = await gitRepo({ label: 'silent-reviewer' }), credentialDirectory = await temporaryDirectory('silent-reviewer-credentials');
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory, herdrWorkspace: 'wE' }, coordinatorStatus as typeof fetch);
+  const { root, credentialDirectory } = await installedMaster('silent-reviewer', { input: { herdrWorkspace: 'wE' } });
   await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
   if (twoProfiles) await saveReviewerProfile(root, { name: 'codex-reviewer', agentName: 'review-codex-1', kind: 'codex' });
   return { root, credentialDirectory, config: await loadMasterConfig(root) };

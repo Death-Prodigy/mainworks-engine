@@ -1,3 +1,4 @@
+import { installedMaster, coordinatorStatus } from './helpers/installed-master.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -31,7 +32,6 @@ async function repository() {
   git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
   return root;
 }
-const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
 function work(overrides: Partial<Work> = {}) {
   const candidate = { sha: 'a'.repeat(40), baseSha: 'b'.repeat(40), pr: 42, branch: 'graphyard/gy-42-1', author: 'worker' };
   return workFixture({ id: 'work-id', key: 'GY-42', title: 'Prove the master flow', priority: 1, criteria: [{ id: 'AC-1', text: 'Works', proofs: ['integration:master'] }], stage: 'merge', revision: 9, policyRevision: 2,
@@ -51,8 +51,7 @@ test('master instructions carry the operating loop the master guide prints first
 });
 
 test('master init verifies a coordinator and repository before writing private local configuration', async () => {
-  const root = await repository(); const credentialDirectory = await temporaryDirectory('master-credentials');
-  const result = await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory, herdrWorkspace: 'workspace-mainworks' }, coordinatorStatus as typeof fetch);
+  const { root, credentialDirectory, setup: result } = await installedMaster('master', { input: { herdrWorkspace: 'workspace-mainworks' } });
   assert.equal(result.role, 'coordinator');
   assert.deepEqual(result.attention, []); assert.match(result.next, /^Run mainworks master environments --apply .* then mainworks master start/);
   assert.equal((await stat(join(root, '.graphyard/master.json'))).mode & 0o777, 0o600);
@@ -131,10 +130,9 @@ function registryDispatch(runtimes: string[]) {
 
 test('dispatch starts one headless run under watch with the instruction as its own request and the worker\'s own credential only; never Herdr', async t => {
   const { dispatch, runs } = registryDispatch(['codex']);
-  const root = await repository(); const credentialDirectory = await temporaryDirectory('master-credentials');
+  const { root, credentialDirectory } = await installedMaster('master');
   patchEnv({ GRAPHYARD_TOKEN: coordinatorToken }, t);
   const credential = join(credentialDirectory, 'worker.token'); await writeFile(credential, workerToken, { mode: 0o600 });
-  await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory }, coordinatorStatus as typeof fetch);
   const profile = { name: 'launch', principal: 'worker-a', agentName: 'eng-a', mode: 'launch' as const, kind: 'codex' as const, credentialFile: credential, agentArgs: [], approvals: 'auto' as const, environment: {} };
   const ready = () => work({ stage: 'ready', submission: null, candidate: null, mergeAuthorization: null });
   const result = await dispatch(root, ready(), profile, { prepare: async () => ({ epoch: 4, path: join(root, 'assigned'), base: 'c'.repeat(40) }) });
@@ -153,9 +151,8 @@ test('dispatch starts one headless run under watch with the instruction as its o
 });
 
 test('a Muse launch profile is saved for its own worker principal, and its claim runs under its own credential file only', async () => {
-  const root = await repository(); const credentialDirectory = await temporaryDirectory('master-credentials');
+  const { root, credentialDirectory } = await installedMaster('master');
   const credential = join(credentialDirectory, 'muse-1.token'); await writeFile(credential, workerToken, { mode: 0o600 });
-  await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory }, coordinatorStatus as typeof fetch);
   await assert.rejects(saveWorkerProfile(root, { name: 'muse-primary', principal: 'muse-1', agentName: 'engineering-muse-1', mode: 'launch', kind: 'muse', credentialFile: credential }, async () => ({ actor: { id: 'muse-1', role: 'coordinator' } })), /worker role/);
   await assert.rejects(saveWorkerProfile(root, { name: 'muse-primary', principal: 'muse-1', agentName: 'engineering-muse-1', mode: 'launch', kind: 'muse', credentialFile: credential }, async () => ({ actor: { id: 'muse-2', role: 'worker' } })), /profile principal/);
   const saved = await saveWorkerProfile(root, { name: 'muse-primary', principal: 'muse-1', agentName: 'engineering-muse-1', mode: 'launch', kind: 'muse', credentialFile: credential, agentArgs: ['--approval-mode', 'never', '--trust-workspace'] }, async token => ({ actor: { id: token === workerToken ? 'muse-1' : 'wrong', role: 'worker' } }));
@@ -183,8 +180,8 @@ test('dispatch claimability permits operator-authorized rework independent of di
 });
 
 test('master start creates a visible non-focused coordinator session with no credential argument', async () => {
-  const root = await repository(); const credentialDirectory = await temporaryDirectory('master-credentials'); const calls: string[][] = [];
-  await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory, herdrWorkspace: 'workspace-mainworks' }, coordinatorStatus as typeof fetch);
+  const { root, credentialDirectory } = await installedMaster('master', { input: { herdrWorkspace: 'workspace-mainworks' } });
+  const calls: string[][] = [];
   const result = await startMaster(root, 'codex', ['--model', 'reviewer'], [], (_command, args) => {
     calls.push(args);
     return startedAtOnce(args) ?? JSON.stringify({ result: args[0] === 'tab' ? { type: 'tab_created', root_pane: { pane_id: 'pane-master', tab_id: 'tab-master' }, tab: { tab_id: 'tab-master' } } : {} });
@@ -254,9 +251,8 @@ test('a launch profile token file overrides ambient Mainworks credentials', asyn
 });
 
 test('worker preparation claims and creates the assigned worktree from the current managed base', async () => {
-  const root = await repository(); const credentialDirectory = await temporaryDirectory('master-credentials'); const credential = join(credentialDirectory, 'worker.token'); const calls: { args: string[]; options: any }[] = [];
+  const { root, credentialDirectory } = await installedMaster('master'); const credential = join(credentialDirectory, 'worker.token'); const calls: { args: string[]; options: any }[] = [];
   await writeFile(credential, workerToken, { mode: 0o600 });
-  await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory }, coordinatorStatus as typeof fetch);
   await saveWorkerProfile(root, { name: 'launch', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: credential }, async () => ({ actor: { id: 'worker-a', role: 'worker' } }));
   const base = 'c'.repeat(40);
   const restoreRequestId = patchEnv({ GRAPHYARD_REQUEST_ID: 'outer-dispatch-retry' });

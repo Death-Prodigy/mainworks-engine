@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { launchReview } from './helpers/pending-review.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
@@ -12,9 +13,8 @@ import { type DispatchEffects } from '../src/dispatch/effects.js';
 import { owedPostMergeReviews, postMergeRequestId, postMergeRefusalProbeMs } from '../src/model/post-merge-review.js';
 import { readReviewLedger, saveReviewerProfile } from '../src/reviewer.js';
 import { reviewerCredentialDirectory } from '../src/master/confinement.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -36,7 +36,6 @@ import { hostname } from 'node:os';
 
 const H = 'a'.repeat(40), B = 'b'.repeat(40), M = 'c'.repeat(40);
 const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
-const launcher = new URL('../bin/graphyard.mjs', import.meta.url).pathname;
 const base = new Date();
 let instantMs = base.getTime();
 const at = (offsetMs = 0) => new Date(instantMs + offsetMs).toISOString();
@@ -76,12 +75,9 @@ test('unit:soak-post-merge-refusal-probe — three stranded post-merge requests 
   // The loop's own root: one reviewer profile, the managed worktree
   // root and credential directory pointed at this run's directories, and the dispatch cursor
   // persisted by the production writer so the schema judges every tick's cursor.
-  const { root, git } = await gitRepo({ label: 'soak-probe-master' });
-  const credentialDirectory = await temporaryDirectory('soak-probe-credentials');
   const worktrees = await temporaryDirectory('soak-probe-worktrees');
-  git('remote', 'add', 'origin', `https://github.com/${repository}.git`);
   const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'graphyard-master', role: 'coordinator' }, repository, baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(root, { url: 'https://graphyard.example', token: `${'x'.repeat(32)}`, cliPath: launcher, credentialDirectory, herdrWorkspace: 'workspace-mainworks' }, coordinatorStatus as typeof fetch);
+  const { root } = await installedMaster('soak-probe-master', { input: { token: `${'x'.repeat(32)}`, herdrWorkspace: 'workspace-mainworks' }, fetcher: coordinatorStatus as typeof fetch });
   await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', concurrency: 4 });
   const file = join(root, '.graphyard/master.json');
   const storedConfig = JSON.parse(await readFile(file, 'utf8')) as Record<string, any>;

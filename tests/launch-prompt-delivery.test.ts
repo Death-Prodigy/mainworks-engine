@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { pendingHeadless, launchLegacyReview } from './helpers/pending-review.js';
 import { saveProducerLedger } from '../src/producer.js';
 import { saveReviewLedger } from '../src/reviewer.js';
@@ -10,7 +11,7 @@ import type { Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { acknowledgeLaunch, acknowledgementMs, defaultAcknowledgementSeconds, launchDelivery, neverStarted, sessionWords, settlementDue, SessionStartError, startAgentSession, sustainedActivityMs } from '../src/master/launch.js';
 import { dispatchWork } from '../src/master/dispatch.js';
-import { loadMasterConfig, masterOwnedRunFields, saveMasterSettings, saveProducerProfile, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig, masterOwnedRunFields, saveMasterSettings, saveProducerProfile } from '../src/master/config.js';
 import { prepareSessionHarness } from '../src/master/harness.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
@@ -24,8 +25,6 @@ import { type DispatchEffects } from '../src/dispatch/effects.js';
 import { expandTypedCommand, requestOf, roleOf, startedAtOnce } from './helpers/launch-shell.js';
 import { repositoryClaudeConfig } from '../src/harness.js';
 import { autonomyContract } from '../src/autonomy.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gitRepo } from './helpers/git-repo.js';
 import { recordedRuns } from './helpers/headless-runs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import type { FleetRoleName } from '../src/model/registry.js';
@@ -43,15 +42,12 @@ const fleet = (role: FleetRoleName, runtime: string) => registryFixture(hostname
 // integration:launch-prompt-is-a-request, integration:never-started-vs-failed,
 // integration:unacknowledged-session-recovery, manual:launch-authorization-onboarding-review.
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const repositoryRoot = fileURLToPath(new URL('..', import.meta.url));
 const sha40 = (label: string) => label.replace(/[^a-f0-9]/g, '0').padEnd(40, 'f').slice(0, 40);
 const H = sha40('a1'), B = sha40('b1');
 const at = '2026-09-20T10:00:00.000Z';
 const clock = Date.parse(at);
 const iso = (offsetMs: number) => new Date(clock + offsetMs).toISOString();
-const coordinatorToken = 'coordinator-token-'.padEnd(40, 'x');
-const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
 const registerLaunch = async () => ({ launch: 'fixture-launch' });
 const producerVerify = (principal: string) => async () => ({ actor: { id: principal, role: 'producer', proofs: ['unit:*', 'integration:*'] } });
 
@@ -71,19 +67,6 @@ const requested = (overrides: Partial<Work> = {}) => {
   return item;
 };
 const ready = () => work({ stage: 'ready', lease: null, submission: null, candidate: null, observation: null, gates: [{ name: 'ready', passed: true, reasons: [] }] });
-
-async function repository() {
-  const { root, git } = await gitRepo({ label: 'launch-request' });
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  return root;
-}
-/** A master installed in a throwaway repository, its credentials outside it, with a reviewer and a producer identity. */
-async function installed() {
-  const root = await repository(), credentials = await temporaryDirectory('launch-request-credentials');
-  await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'wE' }, coordinatorStatus as typeof fetch);
-  const token = async (name: string) => { const file = join(credentials, `${name}.token`); await writeFile(file, `${name}-token-`.padEnd(40, 'x'), { mode: 0o600 }); return file; };
-  return { root, credentials, token };
-}
 
 /**
  * A Herdr whose runtimes behave like the real ones (GY-93): a session starts its first tool call
@@ -141,7 +124,7 @@ class FakeHerdr {
 }
 
 test('e2e:worker-request-trial-only-tests — dispatched worker receives the trial exception and genuine-failure instructions', async () => {
-  const { root, token } = await installed();
+  const { root, token } = await installedMaster('launch-request', { input: { herdrWorkspace: 'wE' } });
   const worker = recordedRuns();
   const profile: WorkerProfile = { name: 'worker-oc', principal: 'worker-a', agentName: 'trial-worker', mode: 'launch', kind: 'opencode', credentialFile: await token('worker'), agentArgs: [], approvals: 'auto', environment: {} };
   await dispatchWork(root, ready(), profile, { allWork: [ready()], prepare: async () => ({ epoch: 4, path: join(root, 'assigned'), base: 'c'.repeat(40) }), release: async () => {}, headless: worker.exec, probe: fleet('worker', 'opencode') });
@@ -163,7 +146,7 @@ await t.test('integration:launch-prompt-is-a-request — a producer, a reviewer 
   assert.equal(launchDelivery('aider'), 'paste'); assert.equal(launchDelivery(undefined), 'paste');
   const typedLaunches = (herdr: FakeHerdr) => herdr.calls.filter(call => call[0] === 'pane' && call[1] === 'run').map(call => expandTypedCommand(call[3]));
 
-  const { root, token } = await installed();
+  const { root, token } = await installedMaster('launch-request', { input: { herdrWorkspace: 'wE' } });
   const herdr = new FakeHerdr();
   // Reviewer on Claude Code: the request rides after the approval flag; no `agent prompt` follows.
   await saveReviewerProfile(root, { name: 'reviewer-claude', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'] });
@@ -221,7 +204,7 @@ await t.test('integration:never-started-vs-failed — a session that ends withou
   assert.equal(sessionWords(null), '');
   assert.equal(sessionWords('x'.repeat(500), 100).length, 101);
 
-  const { root, token } = await installed();
+  const { root, token } = await installedMaster('launch-request', { input: { herdrWorkspace: 'wE' } });
   await saveProducerProfile(root, { name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', agentArgs: ['--setting-sources', 'user'], credentialFile: await token('producer'), concurrency: 1 }, producerVerify('proof-runner'));
   const config = await loadMasterConfig(root);
   const ackMs = acknowledgementMs(config);
@@ -430,7 +413,7 @@ await t.test('integration:unacknowledged-session-recovery — the loop detects a
   assert.deepEqual(await acknowledgeLaunch(flicker, { agent_status: 'done' }, { now: clock + 95_000, ackMs: 90_000, result: false, screen: screen('b') }), { changed: true, reprompt: true });
   assert.equal(flicker.activeSince, undefined, 'quiet again: the window closes and the re-prompt is due');
 
-  const { root, token } = await installed();
+  const { root, token } = await installedMaster('launch-request', { input: { herdrWorkspace: 'wE' } });
   await saveProducerProfile(root, { name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', agentArgs: ['--setting-sources', 'user'], credentialFile: await token('producer'), concurrency: 1 }, producerVerify('proof-runner'));
   // The interval is the master's own setting, adopted like every other owned run field.
   assert.ok((masterOwnedRunFields as readonly string[]).includes('acknowledgementSeconds'));
@@ -489,7 +472,7 @@ await t.test('manual:launch-authorization-onboarding-review — a Claude Code ro
 
   // A Claude Code session launched under a role file loads only the user settings, which leaves
   // the repository's AGENTS.md out: the launcher carries the authorization on the command line.
-  const { root } = await installed();
+  const { root } = await installedMaster('launch-request', { input: { herdrWorkspace: 'wE' } });
   const config = await loadMasterConfig(root);
   const inherited = await prepareSessionHarness(root, config, { role: 'producer', kind: 'claude', profile: 'p' });
   assert.deepEqual(inherited.args, await repositoryClaudeConfig(root) ? ['--setting-sources', 'user', '--settings', inherited.file] : [], 'ancestor settings require the same user-only role contract as project settings');

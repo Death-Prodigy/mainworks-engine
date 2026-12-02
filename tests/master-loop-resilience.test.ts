@@ -1,3 +1,4 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { launchReview, pendingHeadless } from './helpers/pending-review.js';
 import { saveProducerLedger } from '../src/producer.js';
 import { saveReviewLedger } from '../src/reviewer.js';
@@ -11,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
-import { liveMasterConfig, loadMasterConfig, masterConfigChanges, removeProducerProfile, replaceProducerProfile, saveProducerProfile, setupMaster } from '../src/master/config.js';
+import { liveMasterConfig, loadMasterConfig, masterConfigChanges, removeProducerProfile, replaceProducerProfile, saveProducerProfile } from '../src/master/config.js';
 import { assertOutsideWorktrees } from '../src/private-file.js';
 import { autonomousSession, dispatchWork, workerPrompt } from '../src/master/dispatch.js';
 import { selectAccount } from '../src/master/environments.js';
@@ -53,7 +54,6 @@ const at = '2026-09-19T10:00:00.000Z';
 const clock = Date.parse(at);
 const iso = (offsetMs: number) => new Date(clock + offsetMs).toISOString();
 const coordinatorToken = 'coordinator-token-'.padEnd(40, 'x');
-const coordinatorStatus = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
 
 function work(overrides: Partial<Work> = {}): Work {
   const candidate = { sha: H, baseSha: B, pr: 69, branch: 'graphyard/gy-69-1', author: 'implementer' };
@@ -76,18 +76,6 @@ const requested = (overrides: Partial<Work> = {}) => {
   return item;
 };
 
-async function repository() {
-  const { root, git } = await gitRepo({ label: 'resilience' });
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  return root;
-}
-/** A master installed in a throwaway repository, its credentials outside it. */
-async function installed(options: { reviewer?: boolean; herdrWorkspace?: string } = {}) {
-  const root = await repository(), credentials = await temporaryDirectory('resilience-credentials');
-  await setupMaster(root, { url: 'https://graphyard.example', token: coordinatorToken, cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: options.herdrWorkspace ?? 'wE' }, coordinatorStatus as typeof fetch);
-  const token = async (name: string) => { const file = join(credentials, `${name}.token`); await writeFile(file, `${name}-token-`.padEnd(40, 'x'), { mode: 0o600 }); return file; };
-  return { root, credentials, token };
-}
 const herdr = (calls: string[][], extra: (args: string[]) => unknown = () => undefined) => (_command: string, args: string[]) => {
   calls.push(args);
   const special = extra(args);
@@ -134,7 +122,7 @@ test('integration:producer-session-retry — a failed or expired producer sessio
   const exhausted = sessionRetry([...thrice, failedAt(80)], 'r1', clock + 86_400_000);
   assert.deepEqual([exhausted.attempts, exhausted.launch, exhausted.exhausted], [4, false, true]);
 
-  const { root, credentials, token } = await installed();
+  const { root, credentials, token } = await installedMaster('resilience', { input: { herdrWorkspace: 'wE' } });
   const credential = await token('producer');
   await saveProducerProfile(root, { name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', agentArgs: ['--setting-sources', 'user'], credentialFile: credential, concurrency: 1 }, producerVerify('proof-runner'));
   const config = await loadMasterConfig(root);
@@ -214,7 +202,7 @@ test('integration:producer-session-retry — a failed or expired producer sessio
 });
 
 test('integration:master-config-reload — a running loop adopts master.json changes to profiles, workspace, run settings without a restart, and refuses a change to what it is bound to by name', async () => {
-  const { root, token } = await installed();
+  const { root, token } = await installedMaster('resilience', { input: { herdrWorkspace: 'wE' } });
   const initial = await loadMasterConfig(root);
   const live = liveMasterConfig(root, initial);
   const file = join(root, '.graphyard/master.json');
@@ -263,7 +251,7 @@ test('integration:master-config-reload — a running loop adopts master.json cha
 });
 
 test('integration:master-profile-management — producer profiles can be replaced and removed, reviewer profiles removed, and status flags an unbound reviewer App', async () => {
-  const { root, token } = await installed({ herdrWorkspace: 'w1V' });
+  const { root, token } = await installedMaster('resilience', { input: { herdrWorkspace: 'w1V' } });
   const a = await token('producer-a'), b = await token('producer-b'), c = await token('producer-c');
   await saveProducerProfile(root, { name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', credentialFile: a }, producerVerify('proof-runner'));
   await saveProducerProfile(root, { name: 'producer-b', principal: 'proof-runner-b', agentName: 'produce-b', kind: 'claude', credentialFile: b }, producerVerify('proof-runner-b'));
@@ -293,7 +281,7 @@ test('integration:master-profile-management — producer profiles can be replace
 });
 
 test('integration:loop-missing-worktree — the loop survives a registered worktree whose path is missing or hidden, and the example unit does not hide proof worktrees', async () => {
-  const { root, credentials } = await installed();
+  const { root, credentials } = await installedMaster('resilience', { input: { herdrWorkspace: 'wE' } });
   const outside = await temporaryDirectory('resilience-proof');
   git(root, 'commit', '-q', '--allow-empty', '-m', 'init');
   const missing = join(outside, 'graphyard-proof-gy-69-missing'), hiddenParent = join(outside, 'private'), hidden = join(hiddenParent, 'graphyard-proof-gy-69-hidden');
@@ -347,7 +335,7 @@ test('integration:role-scoped-harness-rules — worker, reviewer and producer se
   assert.equal(sessionHarnessPlan({ ...input, role: 'worker', kind: 'codex', branch: 'b' }).allow.length, 0, 'runtimes that do not read Claude settings get no generated rules');
   assert.throws(() => sessionHarnessPlan({ ...input, role: 'worker', kind: 'claude' }), /names the assigned branch/);
 
-  const { root, credentials, token } = await installed({ reviewer: true });
+  const { root, credentials, token } = await installedMaster('resilience', { input: { herdrWorkspace: 'wE' } });
   const config = await loadMasterConfig(root);
   const master = masterHarness(root, config, 'claude');
   const masterDeny = rules(master, 'deny');
@@ -439,7 +427,7 @@ test('unit:autonomous-session-prompts — reviewer, producer and worker sessions
   assert.equal(autonomousSession('x', 'y').startsWith('Decide and act on your own: x.'), true);
 
   // A producer or reviewer session Herdr reports blocked is recorded failed with that reason.
-  const { root, token } = await installed({ reviewer: true });
+  const { root, token } = await installedMaster('resilience', { input: { herdrWorkspace: 'wE' } });
   const credential = await token('producer');
   await saveProducerProfile(root, { name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', agentArgs: ['--setting-sources', 'user'], credentialFile: credential, concurrency: 1 }, producerVerify('proof-runner'));
   const master = await loadMasterConfig(root);

@@ -1,20 +1,18 @@
+import { installedMaster } from './helpers/installed-master.js';
 import { launchLegacyReview as launchReview } from './helpers/pending-review.js';
 import { test } from './helpers/loop-state.js';
 import assert from 'node:assert/strict';
-import { gitRepo } from './helpers/git-repo.js';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { fileURLToPath } from 'node:url';
 import type { Observation, Work } from '../src/model.js';
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { openReviewConflict, reconcileReviewConflict } from '../src/model/review-conflict.js';
-import { loadMasterConfig, setupMaster } from '../src/master/config.js';
+import { loadMasterConfig } from '../src/master/config.js';
 import { readReviewLedger, saveReviewerProfile, updateReviewLedger, type ReviewRecord } from '../src/reviewer.js';
 import { emptyDispatchCursor, verdictIngestGraceMs } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
-import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 // Time-bomb allowance (GY-1694): the 2026-10-01 verdict timestamps are the recorded GY-1083 instances and only order replayed verdicts; observedAt, closedAt, requestedAt and expiry are built relative to Date.now().
@@ -29,7 +27,6 @@ import { workFixture } from './helpers/work-fixture.js';
 // pending session, and launched a second one whose verdict conflicted with the first.
 // The test is named for the proof it produces: manual:fault-class-review-convergence.
 
-const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const reviewer = 'graphyard-reviewer[bot]';
 const base = '55193b8c5915665695b2205451be306005418a6d';
 
@@ -67,10 +64,7 @@ function item(instance: Instance, observedAt = new Date(Date.now() - verdictInge
 }
 
 async function reviewerMaster() {
-  const { root, git } = await gitRepo({ label: 'gy1083' }), credentials = await temporaryDirectory('gy1083-cred');
-  git('remote', 'add', 'origin', 'https://github.com/owner/project.git');
-  const coordinator = async () => new Response(JSON.stringify({ actor: { id: 'master', role: 'coordinator' }, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234 }));
-  await setupMaster(root, { url: 'https://graphyard.example', token: 'coordinator-token-'.padEnd(40, 'x'), cliPath: launcher, credentialDirectory: credentials, herdrWorkspace: 'wE' }, coordinator as typeof fetch);
+  const { root } = await installedMaster('gy1083', { input: { herdrWorkspace: 'wE' } });
   await saveReviewerProfile(root, { name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', agentArgs: ['--setting-sources', 'user'], concurrency: 2 });
   const tabs: string[] = [];
   const run = (_command: string, args: string[]) => {
