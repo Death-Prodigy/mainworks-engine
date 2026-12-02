@@ -156,6 +156,7 @@ export function plannerPrompt(context: PlannerPromptContext): string {
     '- optional "goal" (short string), "type" ("feature" | "bug" | "chore"), "priority" (0-4)',
     'Do NOT include criteria or release instructions; the Lead writes criteria and releases.',
     'For any deploy item, its criteria must prove the served SHA from the project\'s health or version route, not a merged config.',
+    'For a shrink draft, name the duplicated blocks with their line counts (not file size); for a fixture-migration draft, state the number of multi-line literals and removable lines (not file counts); do not file drafts with under 30 removable lines.',
     ...section('Product brief:', [brief?.trim() || '(no product brief recorded)']),
     ...fromBrief('Current bets'),
     ...fromBrief('Open questions'),
@@ -175,8 +176,7 @@ export function plannerPrompt(context: PlannerPromptContext): string {
 }
 
 const cleanText = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max) : '';
-const placeholderDraftPattern =
-  /\b(?:no buildable (?:work|items?)|nothing buildable|nothing to (?:build|propose|draft)|no (?:work|items?) to (?:build|propose|draft)|close this(?: draft| item)?|(?:please|just) close(?: this| it)?|(?:draft|item) (?:should|can) be closed|placeholder draft)\b/i;
+const placeholderDraftPattern = /\b(?:no buildable (?:work|items?)|nothing buildable|nothing to (?:build|propose|draft)|no (?:work|items?) to (?:build|propose|draft)|close this(?: draft| item)?|(?:please|just) close(?: this| it)?|(?:draft|item) (?:should|can) be closed|placeholder draft)\b/i;
 
 function parsePlannerRows(output: string): unknown[] | undefined {
   const trimmed = output.trim();
