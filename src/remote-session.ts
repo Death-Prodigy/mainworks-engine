@@ -53,6 +53,10 @@ def unbundle(name, data):
     path = os.path.join(session, name)
     open(path, 'wb').write(base64.b64decode(data))
     return out('bundle', 'unbundle', path).split()
+prior = handover.get('priorAttempts')
+if prior:
+    if prior.get('bundle'): unbundle('prior.bundle', prior['bundle'])
+    for ref, oid in prior.get('refs', {}).items(): git('update-ref', ref, oid)
 def sync():
     try: send()
     except Exception: pass
@@ -249,10 +253,24 @@ async function runOnHost(input: RemoteSession): Promise<number> {
       env: sshSessionEnv(input.env, { cli: input.cli, gitName, gitEmail }),
       cwd: input.worktree, homes: [...new Set([...containerHomes, ...harness.map(dirname), dirname(input.cli)])],
     };
-    const bundleToBase64 = async (name: string, ref: string, before: string) => {
+    const bundleToBase64 = async (name: string, refs: string | string[], before: string) => {
       const path = join(scratch, `${name}.bundle`);
-      try { await git('bundle', 'create', path, ref, `^${before}`); return readFileSync(path).toString('base64'); }
+      try { await git('bundle', 'create', path, ...(Array.isArray(refs) ? refs : [refs]), `^${before}`); return readFileSync(path).toString('base64'); }
       finally { await rm(path, { force: true }); }
+    };
+    const priorAttempts = async () => {
+      const match = /^graphyard\/(.+)-(\d+)$/.exec(await git('rev-parse', '--abbrev-ref', 'HEAD').catch(() => ''));
+      const epoch = match ? Number(match[2]) : 0;
+      if (!match || epoch <= 1) return undefined;
+      const refs: Record<string, string> = {};
+      for (const line of (await git('for-each-ref', '--format=%(refname) %(objectname)', `refs/heads/graphyard/${match[1]}-*`).catch(() => '')).split('\n')) {
+        const [ref, oid] = line.split(' '), prior = ref && /^refs\/heads\/graphyard\/(.+)-(\d+)$/.exec(ref);
+        if (prior && prior[1] === match[1] && oid && Number(prior[2]) >= 1 && Number(prior[2]) < epoch) refs[ref] = oid;
+      }
+      const names = Object.keys(refs);
+      if (!names.length) return undefined;
+      const bundle = await git('rev-list', '-n', '1', ...names, '--not', sha).catch(() => '') ? await bundleToBase64('prior', names, sha) : null;
+      return { refs, bundle };
     };
     const mirror = async (body: string) => {
       const { head, work, bundle, mergeHead, unmerged, mergeMsg } = JSON.parse(body) as {
@@ -312,7 +330,8 @@ async function runOnHost(input: RemoteSession): Promise<number> {
     };
     const envSync = Number(setting('SESSION_SYNC_SECONDS'));
     const syncInterval = input.syncSeconds ?? (Number.isFinite(envSync) && envSync > 0 ? envSync : syncSeconds);
-    const handover = { files, back: login, conversation: input.loginHome?.conversation ? conversationPaths.map(name => join(input.loginHome!.home, name)) : [], ...(syncInterval !== syncSeconds ? { syncSeconds: syncInterval } : {}) };
+    const prior = await priorAttempts();
+    const handover = { files, back: login, conversation: input.loginHome?.conversation ? conversationPaths.map(name => join(input.loginHome!.home, name)) : [], ...(syncInterval !== syncSeconds ? { syncSeconds: syncInterval } : {}), ...(prior ? { priorAttempts: prior } : {}) };
     let agentStarted = false, preparationError = '', printed = false, queue = Promise.resolve();
     const code = await transport.session(input.target, words => spawnSshSession(words, `run-session ${runName}`, {
       stdin: `${JSON.stringify(request)}\n${JSON.stringify(handover)}\n`,
