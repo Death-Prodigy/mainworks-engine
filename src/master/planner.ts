@@ -22,6 +22,7 @@ import { starvedShare } from '../daemon/supply-history.js';
 import type { FlowNumbers } from '../flow-numbers.js';
 import { fleetRequest } from '../fleet.js';
 import { defaultHeadlessExec, headlessRunMs, startHeadlessWorker, type HeadlessExec } from '../headless-session.js';
+import { liveRun } from '../runner/registry.js';
 import type { ContainedStepInput } from '../model/contained-step.js';
 import { duplicateTitleCode, RefusedResponse } from '../model/refusal.js';
 import { runtimeReport } from '../model/token-costs.js';
@@ -57,6 +58,8 @@ export async function runPlanner(
     growingSourceFiles?: () => Promise<readonly GrowingSourceFile[]> | readonly GrowingSourceFile[];
     createWork?: (body: Record<string, unknown>, idempotencyKey: string) => Promise<{ key?: string } | null>;
     select?: typeof selectAccount;
+    timeoutMs?: number;
+    startupMs?: number;
   } = {},
 ): Promise<PlannerOutcome> {
   if (!deps.createWork) return { skipped: 'no operator-agent configured to file drafts' };
@@ -104,8 +107,18 @@ export async function runPlanner(
     const ended = await onSelectedSession(selected, 'planner launch failed', async () => {
       const launch = accountLaunch({ kind: selected.account?.kind, approvals: 'auto', agentArgs: [], environment: {} }, selected.account, { headless: true, repositoryRoot: root });
       const credentialMask = credentialMaskFor(config, { runtimeHomes: runtimeLoginHomes(launch.environment, launch.contract?.homeVariable, launch.kind) });
+      const timeoutMs = deps.timeoutMs ?? headlessRunMs;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let settled = false;
       let settle!: (ended: PlannerRunEnd) => void;
-      const done = new Promise<PlannerRunEnd>(resolve => { settle = resolve; });
+      const done = new Promise<PlannerRunEnd>(resolve => {
+        settle = result => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(result);
+        };
+      });
       const started = await startHeadlessWorker({
         name: 'planner',
         work: 'planner',
@@ -125,10 +138,19 @@ export async function runPlanner(
         prompt,
         root,
         exec,
-        timeoutMs: headlessRunMs,
+        timeoutMs,
+        ...(deps.startupMs !== undefined ? { startupMs: deps.startupMs } : {}),
         settle: async result => settle(result),
       });
-      return started.ended ?? await done;
+      if (started.ended) return started.ended;
+      timer = setTimeout(() => {
+        const bound = timeoutMs >= 60_000 ? `${Math.round(timeoutMs / 60_000)}-minute` : `${Math.max(1, Math.round(timeoutMs / 1000))}s`;
+        const reason = `planner ran past its ${bound} bound and was stopped`;
+        liveRun('planner')?.run.cancel(reason);
+        settle({ ok: false, output: captured, containedStep: { step: 'worker', label: launch.kind!, argv: launch.args, cwd: root, env: launch.environment, error: reason } });
+      }, timeoutMs);
+      timer.unref?.();
+      return await done;
     });
 
     const rawOutput = captured || ended.output;
@@ -157,7 +179,11 @@ export async function runPlanner(
       });
       if (created?.key) filed.push(created.key);
     }
-    return { filed, result: plannerResult(filed, dropped, { ok: ended.ok, output: ended.output, failure: ended.containedStep?.error }, reply) };
+    return {
+      filed,
+      result: plannerResult(filed, dropped, { ok: ended.ok, output: ended.output, failure: ended.containedStep?.error }, reply),
+      ...(!ended.ok && !filed.length ? { failed: true } : {}),
+    };
   } finally {
     await selected.release?.('the planner run ended').catch(() => false);
   }
