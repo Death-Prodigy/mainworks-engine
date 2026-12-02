@@ -1,4 +1,4 @@
-import { readlinkSync } from 'node:fs';
+import { readFileSync, readlinkSync, rmSync } from 'node:fs';
 import { writeFile, chmod } from 'node:fs/promises';
 import { resolve, dirname, basename } from 'node:path';
 import { assertOutsideWorktrees } from '../private-file.js';
@@ -242,8 +242,8 @@ export const daemonStateSchema = z.object({
   personalMasters: z.record(z.string(), masterSessionSchema).default({}),
   /** GY-3593: when the caretaker last started and its result line, which `master status` shows. */
   caretaker: z.object({ at: z.string(), result: z.string().max(500) }).strict().nullable().default(null),
-  /** GY-3835, GY-4619: when the empty-board planner last ran, last filed drafts, its result line, failure backoff, and owning loop lock id while Running. */
-  planner: z.object({ at: z.string(), filedAt: z.string().nullable().default(null), result: z.string().max(500), failures: z.number().int().min(0).default(0), nextAt: z.string().nullable().default(null), loopId: z.string().max(100).nullable().optional() }).strict().nullable().default(null),
+  /** GY-3835, GY-4619, GY-4622: when the empty-board planner last ran, last filed drafts, its result line, failure backoff, owning loop lock id while Running, and who last asked for an immediate run. */
+  planner: z.object({ at: z.string(), filedAt: z.string().nullable().default(null), result: z.string().max(500), failures: z.number().int().min(0).default(0), nextAt: z.string().nullable().default(null), loopId: z.string().max(100).nullable().optional(), requestedBy: z.string().max(100).nullable().optional() }).strict().nullable().default(null),
   /** The control plane the snapshot could not reach (GY-2966): since when, and on a compose install the loop's last `docker compose up -d` with the server's last exit and the free disk space; null while it answers. */
   controlPlane: z.object({ unreachableSince: z.string(), error: z.string().max(1000), restartedAt: z.string().nullable(), restart: z.string().max(1000).nullable(), exitReason: z.string().max(1000).nullable(), freeDisk: z.string().max(500).nullable() }).strict().nullable().default(null),
   /** A disk shortage the headroom step could not reclaim (GY-3122): while set, no new merge trial or worker starts; null with room above the floor. */
@@ -356,6 +356,21 @@ const besideCursor = (config: Pick<MasterConfig, 'credentialFile'>, suffix: stri
   resolve(dirname(config.credentialFile), `${basename(config.credentialFile).replace(/\.token$/, '')}.${suffix}.json`);
 /** The file a master or caretaker writes to ask the loop to restart after its current cycle. */
 export const loopRestartRequestPath = (config: Pick<MasterConfig, 'credentialFile'>) => besideCursor(config, 'loop-restart');
+/** GY-4622: the file `lead planner run` writes to clear planner backoff and start a run on the next cycle. */
+export const plannerRunRequestPath = (config: Pick<MasterConfig, 'credentialFile'>) => besideCursor(config, 'planner-run');
+export function consumePlannerRunRequest(config: { credentialFile?: string }): { requestedAt: string; requestedBy: string } | null {
+  if (!config.credentialFile) return null;
+  const file = plannerRunRequestPath({ credentialFile: config.credentialFile });
+  let raw: string;
+  try { raw = readFileSync(file, 'utf8'); } catch { return null; }
+  try { rmSync(file, { force: true }); } catch { /* best-effort remove */ }
+  try {
+    const parsed = JSON.parse(raw) as { requestedAt?: unknown; requestedBy?: unknown };
+    const requestedBy = typeof parsed.requestedBy === 'string' && parsed.requestedBy.trim() ? parsed.requestedBy.trim().slice(0, 100) : null;
+    const requestedAt = typeof parsed.requestedAt === 'string' && parsed.requestedAt.trim() ? parsed.requestedAt.trim() : null;
+    return requestedBy && requestedAt ? { requestedAt, requestedBy } : null;
+  } catch { return null; }
+}
 
 export async function readDaemonState(root: string, config: MasterConfig): Promise<DaemonState> {
   const file = daemonStatePath(config);
