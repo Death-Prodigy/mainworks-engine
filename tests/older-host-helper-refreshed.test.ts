@@ -119,7 +119,10 @@ test('unit:older-host-helper-refreshed — a host reading with older:true reques
 
 /** GY-4345: this machine's home and SSH public key for a fake-hosts fixture, so `host add` and the refresh reach its hosts as the Lead does. */
 async function leadHome(label: string, hosts: FakeHosts, t: TestContext): Promise<ChildRun> {
-  patchEnv({ HOME: await temporaryDirectory(`${label}-home`), GRAPHYARD_CONFIG_HOME: await temporaryDirectory(`${label}-config`) }, t);
+  // Probe content and signed updates stay real; these fixtures do not test physical heat.
+  patchEnv({ GRAPHYARD_PROBE_SAMPLE_SECONDS: '0', HOME: await temporaryDirectory(`${label}-home`), GRAPHYARD_CONFIG_HOME: await temporaryDirectory(`${label}-config`) }, t);
+  // Preserve the sensor redirection when refresh falls back to preparing over the owner door.
+  await writeFile(join(hosts.host('vish-msi-compute'), 'no-hwmon'), '');
   await mkdir(join(process.env.HOME!, '.ssh'), { recursive: true });
   await writeFile(join(process.env.HOME!, '.ssh', 'id_ed25519.pub'), `${hosts.publicKey}\n`);
   return (command, args, options) => defaultChildRun(command, args, { ...options, env: { ...process.env, ...options?.env, PATH: `${hosts.bin}:${process.env.PATH}` } });
@@ -127,7 +130,7 @@ async function leadHome(label: string, hosts: FakeHosts, t: TestContext): Promis
 
 test('unit:stale-helper-without-signers-is-replaced — refreshing a host whose installed helper predates MAINWORKS_SIGNERS replaces it with the current helper and records no updateError', async t => {
   const label = 'stale-no-signers-unit';
-  const hosts = await fakeHosts(label, [{ name: 'vish-msi-compute' }]);
+  const hosts = await fakeHosts(label, [{ name: 'vish-msi-compute', hwmon: false }]);
   const run = await leadHome(label, hosts, t), knownHosts = join(hosts.root, 'known_hosts');
   // vish-msi-compute as it stands: the GY-3879 helper as gy-compute's copy under a pre-GY-3879 launcher, its owner's sudo open.
   const { target, login } = await installVishMsiHelper(hosts, 'vish-msi-compute', 'open');
@@ -157,7 +160,7 @@ test('unit:stale-helper-without-signers-is-replaced — refreshing a host whose 
 
 test('unit:real-old-helper-refresh-or-asks-owner — the helper vish-msi-compute runs cannot take the update, so the loop either replaces it or raises exactly one Needs-you entry with the host add command', async t => {
   const label = 'real-old-helper-asks-owner';
-  const hosts = await fakeHosts(label, [{ name: 'vish-msi-compute' }]);
+  const hosts = await fakeHosts(label, [{ name: 'vish-msi-compute', hwmon: false }]);
   const run = await leadHome(label, hosts, t);
   // vish-msi-compute as it stands on 2026-11-30: the GY-3879 helper answers, and sudo on the owner's door asks for a password.
   const { target, login } = await installVishMsiHelper(hosts, 'vish-msi-compute', 'password');
@@ -214,7 +217,7 @@ test('unit:real-old-helper-refresh-or-asks-owner — the helper vish-msi-compute
 test('e2e:older-host-helper-refreshed — registers a build machine with an older helper (including the GY-3879 helper vish-msi-compute runs), refreshes it on the loop pass, and status clears its older mark and updateError', async t => {
   // Part 1: the helper vish-msi-compute runs (the GY-3879 release's, whose update-shim raises KeyError 'MAINWORKS_SIGNERS'), with a standing KeyError from the prior release, and its owner's sudo open.
   const label = 'older-helper-stale-e2e';
-  const staleHosts = await fakeHosts(label, [{ name: 'vish-msi-compute' }]);
+  const staleHosts = await fakeHosts(label, [{ name: 'vish-msi-compute', hwmon: false }]);
   const staleRun = await leadHome(label, staleHosts, t);
   const stale = await installVishMsiHelper(staleHosts, 'vish-msi-compute', 'open');
   const staleFile = join(staleHosts.root, 'hosts.json'), staleKnownHosts = join(staleHosts.root, 'known_hosts');
@@ -270,12 +273,13 @@ test('e2e:older-host-helper-refreshed — registers a build machine with an olde
 
   const own = join(hosts.home('box'), '.graphyard/shims/graphyard-host-shim-');
   await mkdir(join(hosts.home('box'), '.graphyard/shims'), { recursive: true });
-  const installed = hostShimScript.replaceAll('/etc/ssh/graphyard_helper_signers', join(hosts.root, 'mainworks-helper-signers'));
+  const installed = hostShimScript.replaceAll('/etc/ssh/graphyard_helper_signers', join(hosts.root, 'mainworks-helper-signers'))
+    .replaceAll('/sys/class/hwmon', join(hosts.root, 'hwmon'));
   // An older helper whose digest differs from this release's but still speaks every current verb (the GY-4145 case).
   const olderDigest = 'a'.repeat(64);
   await writeFile(own, installed.replace(hostShimDigest, olderDigest));
   await writeFile(hosts.shim, `#!/bin/sh
-exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" SSH_ORIGINAL_COMMAND="$SSH_ORIGINAL_COMMAND" MAINWORKS_SHIM="$HOME/.graphyard/shims/graphyard-host-shim-" /bin/sh "$HOME/.graphyard/shims/graphyard-host-shim-" "$@"
+exec /usr/bin/env -i GRAPHYARD_PROBE_SAMPLE_SECONDS=0 HOME="$HOME" PATH="$PATH" SSH_ORIGINAL_COMMAND="$SSH_ORIGINAL_COMMAND" MAINWORKS_SHIM="$HOME/.graphyard/shims/graphyard-host-shim-" /bin/sh "$HOME/.graphyard/shims/graphyard-host-shim-" "$@"
 `);
 
   const run: ChildRun = (command, args, options) => {
