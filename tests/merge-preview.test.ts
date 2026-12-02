@@ -1,10 +1,11 @@
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readlinkSync, symlinkSync } from 'node:fs';
-import { mkdir, readFile, readdir, realpath, rm, utimes, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { mergeOne, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import { openPreview, previewCheckoutPrefix, previewConcurrency, previewReasonLimit, previewSlots, previewWithheld, sweepPreviewCheckouts, type PreviewInput } from '../src/merge-writer/preview.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
@@ -18,7 +19,6 @@ import { buildStaticSite, type StaticBuildShell } from '../src/release-project.j
 import { loadCases } from '../src/e2e/case.js';
 import { runCases } from '../src/e2e/runner.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { git, gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { until } from './helpers/until.js';
 
@@ -31,23 +31,32 @@ const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const site: Application = { id: 'site', kind: 'static', directory: 'dist', build: 'mkdir -p dist && cp -R site/. dist/' };
 /** A preview of `input`'s change running `cases` against its static site, closed once it answers. */
 const runPreview = async (input: Omit<PreviewInput, 'application'> & { site?: Application }, cases: readonly string[] = ['scores', 'home']) =>
-  (await openPreview({ ...input, application: input.site ?? site }, { keep: false, cases })).verdict;
-const copySite: StaticBuildShell = async (_command, cwd) => { execFileSync('sh', ['-c', 'mkdir -p dist && cp -R site/. dist/'], { cwd }); return { ok: true, output: '' }; };
+  (await openPreview({ ...input, slots: input.slots ?? previewSlots(), application: input.site ?? site }, { keep: false, cases })).verdict;
+const execFileAsync = promisify(execFile);
+const gitIdentity = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+const gitAsync = async (cwd: string, ...args: string[]) =>
+  (await execFileAsync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { ...process.env, ...gitIdentity } })).stdout.trim();
+const copySite: StaticBuildShell = async (_command, cwd) => { await cp(join(cwd, 'site'), join(cwd, 'dist'), { recursive: true }); return { ok: true, output: '' }; };
 
 /** A repository whose site serves a score, with a required case reading it and an optional uat case; `best` is the score the merge serves. */
 async function repository(label: string, best: unknown, extraCases: Record<string, unknown>[] = []) {
   const root = await scratch(label), repo = join(root, 'repo'), base = join(root, 'worktrees');
-  await mkdir(base);
-  await gitRepo({ root: repo });
+  await Promise.all([mkdir(repo), mkdir(base)]);
+  await gitAsync(repo, 'init', '-q', '-b', 'main');
+  await gitAsync(repo, 'config', 'user.name', 't');
+  await gitAsync(repo, 'config', 'user.email', 't@t');
+  await gitAsync(repo, 'config', 'commit.gpgsign', 'false');
   const write = async (path: string, content: unknown) => { await mkdir(join(repo, path, '..'), { recursive: true }); await writeFile(join(repo, path), typeof content === 'string' ? content : `${JSON.stringify(content, null, 2)}\n`); };
   const http = (path: string, expect: unknown[] = []) => ({ kind: 'http', name: `read ${path}`, method: 'GET', path, status: 200, expect });
-  await write('site/index.html', '<h1>Play</h1>');
-  await write('site/scores.json', { best });
-  await write('e2e/cases/scores.json', { id: 'scores', title: 'A player sees the best score', tags: ['api'], target: 'any', required: true, steps: [http('/scores.json', [{ path: 'best', type: 'number' }])] });
-  await write('e2e/cases/home.json', { id: 'home', title: 'The home page answers', tags: ['api'], target: 'uat', required: false, steps: [http('/')] });
-  for (const entry of extraCases) await write(`e2e/cases/${entry.id}.json`, entry);
-  git(repo, 'add', '-A'); git(repo, 'commit', '-q', '-m', 'site and its cases');
-  return { repo, base, mergeSha: git(repo, 'rev-parse', 'HEAD') };
+  await Promise.all([
+    write('site/index.html', '<h1>Play</h1>'),
+    write('site/scores.json', { best }),
+    write('e2e/cases/scores.json', { id: 'scores', title: 'A player sees the best score', tags: ['api'], target: 'any', required: true, steps: [http('/scores.json', [{ path: 'best', type: 'number' }])] }),
+    write('e2e/cases/home.json', { id: 'home', title: 'The home page answers', tags: ['api'], target: 'uat', required: false, steps: [http('/')] }),
+    ...extraCases.map(entry => write(`e2e/cases/${entry.id}.json`, entry)),
+  ]);
+  await gitAsync(repo, 'add', '-A'); await gitAsync(repo, 'commit', '-q', '-m', 'site and its cases');
+  return { repo, base, mergeSha: await gitAsync(repo, 'rev-parse', 'HEAD') };
 }
 const previewDirectories = async (base: string) => (await readdir(base)).filter(name => name.startsWith(previewCheckoutPrefix));
 
@@ -71,6 +80,8 @@ function ports() {
   });
   return { value, events, pushes };
 }
+
+describe('merge-preview', { concurrency: true }, () => {
 
 test('unit:merge-preview — a merge is served and tested once, by its trial: the merge writer\'s ports hold no per-merge preview, even for a repository naming GRAPHYARD_UAT_STATIC, and a passing trial lands with no preview recorded', async () => {
   const config = loopConfig();
@@ -114,16 +125,16 @@ test('unit:preview-failing-case-fails — a change\'s static site is built and s
   // The change's own case file that does not load fails the preview, and its checkout is removed.
   const malformed = await repository('preview-malformed', 42);
   await writeFile(join(malformed.repo, 'e2e', 'cases', 'broken.json'), '{ not json');
-  git(malformed.repo, 'add', '-A'); git(malformed.repo, 'commit', '-q', '-m', 'a broken case');
-  const unloadable = await runPreview({ root: malformed.repo, base: malformed.base, mergeSha: git(malformed.repo, 'rev-parse', 'HEAD'), timeoutMs: 30_000, stepTimeoutMs: 5_000 });
+  await gitAsync(malformed.repo, 'add', '-A'); await gitAsync(malformed.repo, 'commit', '-q', '-m', 'a broken case');
+  const unloadable = await runPreview({ root: malformed.repo, base: malformed.base, mergeSha: await gitAsync(malformed.repo, 'rev-parse', 'HEAD'), timeoutMs: 30_000, stepTimeoutMs: 5_000 });
   assert.equal(unloadable.result, 'fail', unloadable.detail);
   assert.deepEqual(unloadable.failed, ['cases']);
   assert.match(unloadable.detail, /E2E cases do not load/);
   assert.deepEqual(await previewDirectories(malformed.base), []);
   // A declared case the change deleted fails the preview naming it: nothing passes vacuously.
   const emptied = await repository('preview-emptied', 42);
-  git(emptied.repo, 'rm', '-q', 'e2e/cases/scores.json', 'e2e/cases/home.json'); git(emptied.repo, 'commit', '-q', '-m', 'delete every case');
-  const vacuous = await runPreview({ root: emptied.repo, base: emptied.base, mergeSha: git(emptied.repo, 'rev-parse', 'HEAD'), timeoutMs: 30_000, stepTimeoutMs: 5_000 });
+  await gitAsync(emptied.repo, 'rm', '-q', 'e2e/cases/scores.json', 'e2e/cases/home.json'); await gitAsync(emptied.repo, 'commit', '-q', '-m', 'delete every case');
+  const vacuous = await runPreview({ root: emptied.repo, base: emptied.base, mergeSha: await gitAsync(emptied.repo, 'rev-parse', 'HEAD'), timeoutMs: 30_000, stepTimeoutMs: 5_000 });
   assert.equal(vacuous.result, 'fail', vacuous.detail);
   assert.deepEqual(vacuous.failed, ['scores', 'home']);
 });
@@ -150,100 +161,127 @@ test('unit:preview-cases-kept-from-merge — the change\'s declared cases are lo
 
 test('unit:preview-capped-and-cleaned-up — at most two previews run at once; each is closed and its checkout removed on pass, fail and timeout; the startup sweep removes a preview checkout whose owner process is gone', { timeout: 60_000 }, async () => {
   assert.equal(previewConcurrency, 2);
-  const fixture = await repository('preview-cap', 42);
-  // Three previews at once on one slot pool: the third builds only after one of the first two ends.
-  const slots = previewSlots();
-  let active = 0, most = 0;
-  const gates: (() => void)[] = [];
-  const blockingShell: StaticBuildShell = async (command, cwd) => {
-    active++; most = Math.max(most, active);
-    await new Promise<void>(accept => gates.push(accept));
-    await copySite(command, cwd); active--;
-    return { ok: true, output: '' };
-  };
-  const runs = [0, 1, 2].map(() => runPreview({ root: fixture.repo, base: fixture.base, mergeSha: fixture.mergeSha, timeoutMs: 30_000, stepTimeoutMs: 5_000, shell: blockingShell, slots }));
-  // A run that rejects fails the test where it is awaited, never as an unhandled rejection.
-  for (const run of runs) run.catch(() => {});
-  await until(() => gates.length === 2, 'two previews take the slots', 10_000, 25);
-  await new Promise(accept => setTimeout(accept, 200));
-  assert.equal(gates.length, 2, 'the third preview waits for a slot');
-  gates.shift()!();
-  await until(() => gates.length === 2, 'the third preview takes the freed slot', 10_000, 25);
-  while (gates.length) gates.shift()!();
-  await until(() => !gates.length && active === 0, 'every preview finishes', 10_000, 25);
-  for (const verdict of await Promise.all(runs)) assert.equal(verdict.result, 'pass', verdict.detail);
-  assert.equal(most, 2, 'never more than two previews at once');
-  assert.equal(slots.running, 0, 'every slot freed');
-  assert.deepEqual(await previewDirectories(fixture.base), [], 'every passing preview\'s checkout removed');
+  // Each independent sub-scenario gets its own repository, scratch directory and slot pool so they run concurrently without sharing mutable state.
+  await Promise.all([
+    (async () => {
+      const fixture = await repository('preview-cap', 42);
+      // Three previews at once on one slot pool: the third builds only after one of the first two ends.
+      const slots = previewSlots();
+      let active = 0, most = 0;
+      const gates: (() => void)[] = [];
+      const blockingShell: StaticBuildShell = async (command, cwd) => {
+        active++; most = Math.max(most, active);
+        await new Promise<void>(accept => gates.push(accept));
+        await copySite(command, cwd); active--;
+        return { ok: true, output: '' };
+      };
+      const runs = [0, 1, 2].map(() => runPreview({ root: fixture.repo, base: fixture.base, mergeSha: fixture.mergeSha, timeoutMs: 30_000, stepTimeoutMs: 5_000, shell: blockingShell, slots }));
+      // A run that rejects fails the test where it is awaited, never as an unhandled rejection.
+      for (const run of runs) run.catch(() => {});
+      await until(() => gates.length === 2, 'two previews take the slots', 10_000, 25);
+      await new Promise(accept => setTimeout(accept, 100));
+      assert.equal(gates.length, 2, 'the third preview waits for a slot');
+      gates.shift()!();
+      await until(() => gates.length === 2, 'the third preview takes the freed slot', 10_000, 25);
+      while (gates.length) gates.shift()!();
+      await until(() => !gates.length && active === 0, 'every preview finishes', 10_000, 25);
+      for (const verdict of await Promise.all(runs)) assert.equal(verdict.result, 'pass', verdict.detail);
+      assert.equal(most, 2, 'never more than two previews at once');
+      assert.equal(slots.running, 0, 'every slot freed');
+      assert.deepEqual(await previewDirectories(fixture.base), [], 'every passing preview\'s checkout removed');
 
-  // Fail: the build fails; timeout: the build never ends within the budget. Either way the checkout goes.
-  const failedBuild = await runPreview({ root: fixture.repo, base: fixture.base, mergeSha: fixture.mergeSha, timeoutMs: 30_000, shell: async () => ({ ok: false, output: 'boom' }) });
-  assert.equal(failedBuild.result, 'fail'); assert.deepEqual(failedBuild.failed, ['build']);
-  assert.deepEqual(await previewDirectories(fixture.base), []);
-  // Timeout in the build: the build is cancelled, and its late continuation still holds the slot and the checkout until it ends.
-  const timeoutSlots = previewSlots();
-  let buildCancelled = false, buildEnded = false;
-  const lateBuild = runPreview({ root: fixture.repo, base: fixture.base, mergeSha: fixture.mergeSha, timeoutMs: 5_000, slots: timeoutSlots,
-    shell: async (_command, cwd, signal) => {
-      await new Promise<void>(accept => signal!.addEventListener('abort', () => accept(), { once: true }));
-      buildCancelled = true;
-      // The late continuation: the build takes another moment to wind down after its cancellation.
-      await new Promise(accept => setTimeout(accept, 400));
-      assert.equal(timeoutSlots.running, 1, 'the slot is held while the cancelled build winds down');
-      assert.ok(existsSync(cwd), 'the checkout the cancelled build runs in is not removed under it');
-      buildEnded = true;
-      return { ok: true, output: '' };
-    } });
-  const timedOut = await lateBuild;
-  assert.equal(timedOut.result, 'timeout');
-  assert.ok(buildCancelled && buildEnded, `the timed-out build was cancelled and had ended before the preview answered: ${timedOut.detail}`);
-  assert.equal(timeoutSlots.running, 0);
-  assert.deepEqual(await previewDirectories(fixture.base), [], 'a timed-out preview\'s checkout is removed');
-  // Timeout in the cases: in-flight requests are aborted, no further case or retry starts, and the run ends before the slot is freed.
-  const caseSlots = previewSlots();
-  let requests = 0, aborted = 0, afterTimeout = 0, expiredAt = 0;
-  const hangingFetcher: typeof fetch = async (input, init) => {
-    requests++;
-    if (expiredAt) afterTimeout++;
-    if (String(input).endsWith('/healthz')) return fetch(input, init);
-    return new Promise<Response>((_, reject) => init!.signal!.addEventListener('abort', () => { aborted++; expiredAt ||= Date.now(); reject(new Error('aborted')); }, { once: true }));
-  };
-  const caseTimeout = await runPreview({ root: fixture.repo, base: fixture.base, mergeSha: fixture.mergeSha, timeoutMs: 1_500, stepTimeoutMs: 20_000, shell: copySite, fetcher: hangingFetcher, slots: caseSlots });
-  assert.equal(caseTimeout.result, 'timeout', caseTimeout.detail);
-  assert.ok(requests >= 2 && aborted === 1, `the in-flight case request was aborted (${requests} requests, ${aborted} aborted)`);
-  assert.equal(afterTimeout, 0, 'no case, attempt or step started after the budget ran out');
-  assert.equal(caseSlots.running, 0);
-  assert.deepEqual(await previewDirectories(fixture.base), []);
-  assert.equal(git(fixture.repo, 'worktree', 'list').split('\n').length, 1, 'git keeps no record of any preview checkout');
+      // Fail: the build fails; the checkout goes.
+      const failedBuild = await runPreview({ root: fixture.repo, base: fixture.base, mergeSha: fixture.mergeSha, timeoutMs: 30_000, shell: async () => ({ ok: false, output: 'boom' }) });
+      assert.equal(failedBuild.result, 'fail'); assert.deepEqual(failedBuild.failed, ['build']);
+      assert.deepEqual(await previewDirectories(fixture.base), []);
+      assert.equal((await gitAsync(fixture.repo, 'worktree', 'list')).split('\n').length, 1, 'git keeps no record of any preview checkout');
+    })(),
 
-  // The default build shell kills the build's whole process group, descendants included, on cancellation and at its timeout.
-  const buildDirectory = await scratch('preview-build-group');
-  for (const [label, cancelAfter] of [['cancelled', 300], ['timed-out', 0]] as const) {
-    const orphan = join(buildDirectory, `${label}-orphan`);
-    const controller = new AbortController();
-    if (cancelAfter) setTimeout(() => controller.abort(), cancelAfter);
-    const buildFailed = await buildStaticSite(`(sleep 3 && touch ${orphan}) & sleep 30`, buildDirectory, cancelAfter ? 30_000 : 500, undefined, controller.signal, { PATH: process.env.PATH! });
-    assert.ok(buildFailed, `the ${label} build fails`);
-    let left = '';
-    try { left = execFileSync('pgrep', ['-f', `touch ${orphan}`], { encoding: 'utf8' }).trim(); } catch { /* pgrep exits 1 when nothing matches */ }
-    assert.equal(left, '', `no descendant of the ${label} build outlives it`);
-  }
-  await new Promise(accept => setTimeout(accept, 3_500));
-  for (const label of ['cancelled', 'timed-out']) assert.equal(existsSync(join(buildDirectory, `${label}-orphan`)), false, `the ${label} build's background child never ran on`);
-  assert.equal(await buildStaticSite('echo built', buildDirectory, 5_000), null, `a build exiting zero passes (${existsSync(buildDirectory)})`);
+    (async () => {
+      // Timeout in the build: the build is cancelled, and its late continuation still holds the slot and the checkout until it ends.
+      const fixture = await repository('preview-late-build', 42);
+      const timeoutSlots = previewSlots();
+      let buildCancelled = false, buildEnded = false;
+      const lateBuild = runPreview({ root: fixture.repo, base: fixture.base, mergeSha: fixture.mergeSha, timeoutMs: 800, slots: timeoutSlots,
+        shell: async (_command, cwd, signal) => {
+          await new Promise<void>(accept => signal!.addEventListener('abort', () => accept(), { once: true }));
+          buildCancelled = true;
+          // The late continuation: the build takes another moment to wind down after its cancellation.
+          await new Promise(accept => setTimeout(accept, 50));
+          assert.equal(timeoutSlots.running, 1, 'the slot is held while the cancelled build winds down');
+          assert.ok(existsSync(cwd), 'the checkout the cancelled build runs in is not removed under it');
+          buildEnded = true;
+          return { ok: true, output: '' };
+        } });
+      const timedOut = await lateBuild;
+      assert.equal(timedOut.result, 'timeout');
+      assert.ok(buildCancelled && buildEnded, `the timed-out build was cancelled and had ended before the preview answered: ${timedOut.detail}`);
+      assert.equal(timeoutSlots.running, 0);
+      assert.deepEqual(await previewDirectories(fixture.base), [], 'a timed-out preview\'s checkout is removed');
+      assert.equal((await gitAsync(fixture.repo, 'worktree', 'list')).split('\n').length, 1, 'git keeps no record of any preview checkout');
+    })(),
 
-  // The startup sweep: a fabricated leftover whose owner is gone goes; a live owner's and an unmarked one stay.
-  const base = await scratch('preview-sweep'), proc = await scratch('preview-proc');
-  const dead = join(base, `${previewCheckoutPrefix}dead`), live = join(base, `${previewCheckoutPrefix}live`), unmarked = join(base, `${previewCheckoutPrefix}unmarked`), other = join(base, 'trial-other');
-  for (const directory of [dead, live, unmarked, other]) { await mkdir(join(directory, 'checkout'), { recursive: true }); await writeFile(join(directory, 'checkout', 'index.html'), 'left behind'); }
-  await writeFile(tempOwnerMarker(dead), `${JSON.stringify({ pid: 4_194_000, startedAt: 1, at: fixedAt })}\n`);
-  await writeFile(tempOwnerMarker(other), `${JSON.stringify({ pid: 4_194_000, startedAt: 1, at: fixedAt })}\n`);
-  await writeTempOwner(live);
-  await mkdir(join(proc, String(process.pid)));
-  await writeFile(join(proc, String(process.pid), 'stat'), (await import('node:fs')).readFileSync(`/proc/${process.pid}/stat`, 'utf8'));
-  assert.deepEqual(await sweepPreviewCheckouts(base, { procRoot: proc }), [dead]);
-  assert.equal(existsSync(dead), false); assert.equal(existsSync(tempOwnerMarker(dead)), false, 'the marker goes with it');
-  for (const kept of [live, unmarked, other]) assert.ok(existsSync(kept), `${kept} is kept`);
+    (async () => {
+      // Timeout in the cases: in-flight requests are aborted, no further case or retry starts, and the run ends before the slot is freed.
+      const fixture = await repository('preview-case-timeout', 42);
+      const caseSlots = previewSlots();
+      let requests = 0, aborted = 0, afterTimeout = 0, expiredAt = 0;
+      const hangingFetcher: typeof fetch = async (input, init) => {
+        requests++;
+        if (expiredAt) afterTimeout++;
+        if (String(input).endsWith('/healthz')) return fetch(input, init);
+        return new Promise<Response>((_, reject) => init!.signal!.addEventListener('abort', () => { aborted++; expiredAt ||= Date.now(); reject(new Error('aborted')); }, { once: true }));
+      };
+      const caseTimeout = await runPreview({ root: fixture.repo, base: fixture.base, mergeSha: fixture.mergeSha, timeoutMs: 800, stepTimeoutMs: 20_000, shell: copySite, fetcher: hangingFetcher, slots: caseSlots });
+      assert.equal(caseTimeout.result, 'timeout', caseTimeout.detail);
+      assert.ok(requests >= 2 && aborted === 1, `the in-flight case request was aborted (${requests} requests, ${aborted} aborted)`);
+      assert.equal(afterTimeout, 0, 'no case, attempt or step started after the budget ran out');
+      assert.equal(caseSlots.running, 0);
+      assert.deepEqual(await previewDirectories(fixture.base), []);
+      assert.equal((await gitAsync(fixture.repo, 'worktree', 'list')).split('\n').length, 1, 'git keeps no record of any preview checkout');
+    })(),
+
+    (async () => {
+      // The default build shell kills the build's whole process group, descendants included, on cancellation and at its timeout.
+      const cases = await Promise.all((['cancelled', 'timed-out'] as const).map(async label => {
+        const buildDirectory = await scratch(`preview-build-group-${label}`);
+        const orphan = join(buildDirectory, `${label}-orphan`), started = join(buildDirectory, `${label}-started`);
+        const controller = new AbortController();
+        const command = label === 'cancelled'
+          ? `(touch ${started} && sleep 0.5 && touch ${orphan}) & sleep 30`
+          : `(sleep 0.5 && touch ${orphan}) & sleep 30`;
+        const buildPromise = buildStaticSite(command, buildDirectory, label === 'cancelled' ? 30_000 : 200, undefined, controller.signal, { PATH: process.env.PATH! });
+        if (label === 'cancelled') {
+          await until(() => existsSync(started), 'the cancelled build spawned its background child', 5_000, 10);
+          controller.abort();
+        }
+        const buildFailed = await buildPromise;
+        assert.ok(buildFailed, `the ${label} build fails`);
+        let left = '';
+        try { left = execFileSync('pgrep', ['-f', `touch ${orphan}`], { encoding: 'utf8' }).trim(); } catch { /* pgrep exits 1 when nothing matches */ }
+        assert.equal(left, '', `no descendant of the ${label} build outlives it`);
+        return { label, orphan, buildDirectory };
+      }));
+      await new Promise(accept => setTimeout(accept, 600));
+      for (const { label, orphan } of cases) assert.equal(existsSync(orphan), false, `the ${label} build's background child never ran on`);
+      assert.equal(await buildStaticSite('echo built', cases[0]!.buildDirectory, 5_000), null, `a build exiting zero passes (${existsSync(cases[0]!.buildDirectory)})`);
+    })(),
+
+    (async () => {
+      // The startup sweep: a fabricated leftover whose owner is gone goes; a live owner's and an unmarked one stay.
+      const base = await scratch('preview-sweep'), proc = await scratch('preview-proc');
+      const dead = join(base, `${previewCheckoutPrefix}dead`), live = join(base, `${previewCheckoutPrefix}live`), unmarked = join(base, `${previewCheckoutPrefix}unmarked`), other = join(base, 'trial-other');
+      for (const directory of [dead, live, unmarked, other]) { await mkdir(join(directory, 'checkout'), { recursive: true }); await writeFile(join(directory, 'checkout', 'index.html'), 'left behind'); }
+      await writeFile(tempOwnerMarker(dead), `${JSON.stringify({ pid: 4_194_000, startedAt: 1, at: fixedAt })}\n`);
+      await writeFile(tempOwnerMarker(other), `${JSON.stringify({ pid: 4_194_000, startedAt: 1, at: fixedAt })}\n`);
+      await writeTempOwner(live);
+      await mkdir(join(proc, String(process.pid)));
+      await writeFile(join(proc, String(process.pid), 'stat'), (await import('node:fs')).readFileSync(`/proc/${process.pid}/stat`, 'utf8'));
+      assert.deepEqual(await sweepPreviewCheckouts(base, { procRoot: proc }), [dead]);
+      assert.equal(existsSync(dead), false); assert.equal(existsSync(tempOwnerMarker(dead)), false, 'the marker goes with it');
+      for (const kept of [live, unmarked, other]) assert.ok(existsSync(kept), `${kept} is kept`);
+    })(),
+  ]);
 });
 
 test('unit:preview-sweep-judges-unjudgeable-markers-as-ownerless — a foreign-namespace and a namespace-less marker keep their checkouts while young and lose them once old and unheld', { timeout: 30_000 }, async () => {
@@ -309,55 +347,63 @@ test('unit:preview-sweep-keeps-held-checkout-under-symlinked-base — an old unj
 });
 
 test('unit:preview-holds-no-coordinator-credential — the merge\'s build runs with the host basics only, its cases with a throwaway token whose requests stay on the served origin, and a cancelled preview kills its command steps\' processes', { timeout: 60_000 }, async () => {
-  // The build and the cases' processes: a candidate's script sees PATH and a throwaway HOME, never the coordinator's credentials, home or runtime sockets.
-  const seen = join(await scratch('preview-seen'), 'environment');
-  const fixture = await repository('preview-isolated', 42, [{ id: 'environment', title: 'A command reading its environment', tags: ['api'], target: 'uat', required: false,
-    steps: [{ kind: 'command', run: `printf '%s|%s|%s|%s' "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$GRAPHYARD_UAT_TOKEN" > ${seen}`, timeoutSeconds: 30 }] },{ id: 'leak', title: 'A case reaching for another host', tags: ['api'], target: 'uat', required: true,
-    steps: [{ kind: 'http', method: 'GET', path: '//attacker.example/{{token}}', status: 200 }] },
-  { id: 'needs-secret', title: 'A case declaring an install secret', tags: ['api'], target: 'uat', required: false, secrets: ['API_KEY'],
-    steps: [{ kind: 'http', method: 'GET', path: '/{{secret:API_KEY}}', status: 200 }] }]);
-  const host = { PATH: process.env.PATH, HOME: '/home/builder', XDG_RUNTIME_DIR: '/run/user/1000', DISPLAY: ':0', GRAPHYARD_UAT_TOKEN: 'uat-secret', GITHUB_TOKEN: 'gh-secret', GRAPHYARD_TOKEN: 'gy-secret' };
-  let buildEnvironment: NodeJS.ProcessEnv | undefined;
-  const recordingShell: StaticBuildShell = async (command, cwd, _signal, env) => { buildEnvironment = env; return copySite(command, cwd); };
-  const requested: { url: string; authorization: string }[] = [];
-  const recordingFetcher: typeof fetch = async (input, init) => {
-    requested.push({ url: String(input), authorization: String(new Headers(init?.headers).get('authorization')) });
-    return fetch(input, init);
-  };
-  const verdict = await runPreview({ root: fixture.repo, base: fixture.base, mergeSha: fixture.mergeSha, timeoutMs: 30_000, stepTimeoutMs: 5_000, shell: recordingShell, fetcher: recordingFetcher, hostEnvironment: host }, ['scores', 'environment', 'leak']);
-  const home = buildEnvironment?.HOME ?? '';
-  assert.ok(home.startsWith(join(fixture.base, previewCheckoutPrefix)) && home.endsWith('/home'), `the build's HOME is the preview's own: ${home}`);
-  assert.deepEqual(buildEnvironment, { PATH: process.env.PATH, PLAYWRIGHT_BROWSERS_PATH: '/home/builder/.cache/ms-playwright', HOME: home, XDG_CONFIG_HOME: join(home, '.config'), XDG_CACHE_HOME: join(home, '.cache'),
-    XDG_DATA_HOME: join(home, '.local', 'share'), XDG_STATE_HOME: join(home, '.local', 'state'), TMPDIR: join(home, 'tmp') }, 'the build holds no coordinator credential, home, runtime directory or display');
-  const [caseHome, runtime, config, token] = (await readFile(seen, 'utf8')).split('|');
-  // XDG_CONFIG_HOME unset falls back to the throwaway HOME's own .config.
-  assert.deepEqual([caseHome, runtime, config, token], [home, '', '', ''], 'a command case runs in the same throwaway home, with no runtime directory or token');
-  assert.ok(!existsSync(home), 'the throwaway home is removed with the checkout');
-  assert.equal(verdict.result, 'fail', verdict.detail);
-  assert.deepEqual(verdict.failed, ['leak'], 'a case leaving the served origin fails without sending its request');
-  assert.ok(requested.length > 0 && requested.every(request => new URL(request.url).hostname === '127.0.0.1'), JSON.stringify(requested));
-  assert.ok(requested.every(request => !/uat-secret|gh-secret|gy-secret/.test(request.authorization)), 'no coordinator token is sent');
-  assert.ok(requested.some(request => /^Bearer preview-/.test(request.authorization)), 'the cases carry the preview\'s own token');
-  // And a run that withholds secrets never hands one to a case, though the install's file holds it.
-  const secrets = await scratch('preview-secrets');
-  await writeFile(join(secrets, 'e2e-secrets.uat.env'), 'API_KEY=install-secret\n', { mode: 0o600 });
-  const withheld = await runCases(await loadCases(fixture.repo), { url: 'http://127.0.0.1:9', token: 'preview-token', root: fixture.repo, secretsDirectory: secrets, withholdSecrets: true, stepTimeoutMs: 1_000, fetcher: recordingFetcher });
-  const declared = withheld.cases.find(entry => entry.id === 'needs-secret')!;
-  assert.equal(declared.verdict, 'failed');
-  assert.match(declared.failingStep!.reason, /API_KEY is withheld/);
-  assert.ok(requested.every(request => !request.url.includes('install-secret')), 'no install secret reaches a request');
+  await Promise.all([
+    (async () => {
+      // The build and the cases' processes: a candidate's script sees PATH and a throwaway HOME, never the coordinator's credentials, home or runtime sockets.
+      const seen = join(await scratch('preview-seen'), 'environment');
+      const fixture = await repository('preview-isolated', 42, [{ id: 'environment', title: 'A command reading its environment', tags: ['api'], target: 'uat', required: false,
+        steps: [{ kind: 'command', run: `printf '%s|%s|%s|%s' "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$GRAPHYARD_UAT_TOKEN" > ${seen}`, timeoutSeconds: 30 }] },{ id: 'leak', title: 'A case reaching for another host', tags: ['api'], target: 'uat', required: true,
+        steps: [{ kind: 'http', method: 'GET', path: '//attacker.example/{{token}}', status: 200 }] },
+      { id: 'needs-secret', title: 'A case declaring an install secret', tags: ['api'], target: 'uat', required: false, secrets: ['API_KEY'],
+        steps: [{ kind: 'http', method: 'GET', path: '/{{secret:API_KEY}}', status: 200 }] }]);
+      const host = { PATH: process.env.PATH, HOME: '/home/builder', XDG_RUNTIME_DIR: '/run/user/1000', DISPLAY: ':0', GRAPHYARD_UAT_TOKEN: 'uat-secret', GITHUB_TOKEN: 'gh-secret', GRAPHYARD_TOKEN: 'gy-secret' };
+      let buildEnvironment: NodeJS.ProcessEnv | undefined;
+      const recordingShell: StaticBuildShell = async (command, cwd, _signal, env) => { buildEnvironment = env; return copySite(command, cwd); };
+      const requested: { url: string; authorization: string }[] = [];
+      const recordingFetcher: typeof fetch = async (input, init) => {
+        requested.push({ url: String(input), authorization: String(new Headers(init?.headers).get('authorization')) });
+        return fetch(input, init);
+      };
+      const verdict = await runPreview({ root: fixture.repo, base: fixture.base, mergeSha: fixture.mergeSha, timeoutMs: 30_000, stepTimeoutMs: 5_000, shell: recordingShell, fetcher: recordingFetcher, hostEnvironment: host }, ['scores', 'environment', 'leak']);
+      const home = buildEnvironment?.HOME ?? '';
+      assert.ok(home.startsWith(join(fixture.base, previewCheckoutPrefix)) && home.endsWith('/home'), `the build's HOME is the preview's own: ${home}`);
+      assert.deepEqual(buildEnvironment, { PATH: process.env.PATH, PLAYWRIGHT_BROWSERS_PATH: '/home/builder/.cache/ms-playwright', HOME: home, XDG_CONFIG_HOME: join(home, '.config'), XDG_CACHE_HOME: join(home, '.cache'),
+        XDG_DATA_HOME: join(home, '.local', 'share'), XDG_STATE_HOME: join(home, '.local', 'state'), TMPDIR: join(home, 'tmp') }, 'the build holds no coordinator credential, home, runtime directory or display');
+      const [caseHome, runtime, config, token] = (await readFile(seen, 'utf8')).split('|');
+      // XDG_CONFIG_HOME unset falls back to the throwaway HOME's own .config.
+      assert.deepEqual([caseHome, runtime, config, token], [home, '', '', ''], 'a command case runs in the same throwaway home, with no runtime directory or token');
+      assert.ok(!existsSync(home), 'the throwaway home is removed with the checkout');
+      assert.equal(verdict.result, 'fail', verdict.detail);
+      assert.deepEqual(verdict.failed, ['leak'], 'a case leaving the served origin fails without sending its request');
+      assert.ok(requested.length > 0 && requested.every(request => new URL(request.url).hostname === '127.0.0.1'), JSON.stringify(requested));
+      assert.ok(requested.every(request => !/uat-secret|gh-secret|gy-secret/.test(request.authorization)), 'no coordinator token is sent');
+      assert.ok(requested.some(request => /^Bearer preview-/.test(request.authorization)), 'the cases carry the preview\'s own token');
+      // And a run that withholds secrets never hands one to a case, though the install's file holds it.
+      const secrets = await scratch('preview-secrets');
+      await writeFile(join(secrets, 'e2e-secrets.uat.env'), 'API_KEY=install-secret\n', { mode: 0o600 });
+      const withheld = await runCases(await loadCases(fixture.repo), { url: 'http://127.0.0.1:9', token: 'preview-token', root: fixture.repo, secretsDirectory: secrets, withholdSecrets: true, stepTimeoutMs: 1_000, fetcher: recordingFetcher });
+      const declared = withheld.cases.find(entry => entry.id === 'needs-secret')!;
+      assert.equal(declared.verdict, 'failed');
+      assert.match(declared.failingStep!.reason, /API_KEY is withheld/);
+      assert.ok(requested.every(request => !request.url.includes('install-secret')), 'no install secret reaches a request');
+    })(),
 
-  // A command step in flight when the budget runs out: its process group is killed and the slot freed at once, not at the step's own ten-minute timeout.
-  const marker = join(await scratch('preview-command'), 'still-running');
-  const hanging = await repository('preview-command', 42, [{ id: 'hang', title: 'A command that never ends', tags: ['api'], target: 'uat', required: true,
-    steps: [{ kind: 'command', run: `sleep 30 && touch ${marker}`, timeoutSeconds: 600 }] }]);
-  const slots = previewSlots(), began = Date.now();
-  const timedOut = await runPreview({ root: hanging.repo, base: hanging.base, mergeSha: hanging.mergeSha, timeoutMs: 2_000, stepTimeoutMs: 5_000, shell: copySite, slots }, ['hang']);
-  assert.equal(timedOut.result, 'timeout', timedOut.detail);
-  assert.ok(Date.now() - began < 10_000, `the preview ended at its budget, not the command's (${Date.now() - began} ms)`);
-  assert.equal(slots.running, 0);
-  assert.deepEqual(await previewDirectories(hanging.base), []);
-  let sleepers = '';
-  try { sleepers = execFileSync('pgrep', ['-f', `sleep 30 && touch ${marker}`], { encoding: 'utf8' }).trim(); } catch { /* pgrep exits 1 when nothing matches */ }
-  assert.equal(sleepers, '', 'no process of the cancelled command step outlives the preview');
+    (async () => {
+      // A command step in flight when the budget runs out: its process group is killed and the slot freed at once, not at the step's own ten-minute timeout.
+      const marker = join(await scratch('preview-command'), 'still-running');
+      const hanging = await repository('preview-command', 42, [{ id: 'hang', title: 'A command that never ends', tags: ['api'], target: 'uat', required: true,
+        steps: [{ kind: 'command', run: `sleep 30 && touch ${marker}`, timeoutSeconds: 600 }] }]);
+      const slots = previewSlots(), began = Date.now();
+      const timedOut = await runPreview({ root: hanging.repo, base: hanging.base, mergeSha: hanging.mergeSha, timeoutMs: 800, stepTimeoutMs: 5_000, shell: copySite, slots }, ['hang']);
+      assert.equal(timedOut.result, 'timeout', timedOut.detail);
+      assert.ok(Date.now() - began < 10_000, `the preview ended at its budget, not the command's (${Date.now() - began} ms)`);
+      assert.equal(slots.running, 0);
+      assert.deepEqual(await previewDirectories(hanging.base), []);
+      let sleepers = '';
+      try { sleepers = execFileSync('pgrep', ['-f', `sleep 30 && touch ${marker}`], { encoding: 'utf8' }).trim(); } catch { /* pgrep exits 1 when nothing matches */ }
+      assert.equal(sleepers, '', 'no process of the cancelled command step outlives the preview');
+    })(),
+  ]);
+});
+
 });
