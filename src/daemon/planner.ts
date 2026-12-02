@@ -170,19 +170,25 @@ const cleanText = (value: unknown, max: number) => typeof value === 'string' ? v
 const placeholderDraftPattern =
   /\b(?:no buildable (?:work|items?)|nothing buildable|nothing to (?:build|propose|draft)|no (?:work|items?) to (?:build|propose|draft)|close this(?: draft| item)?|(?:please|just) close(?: this| it)?|(?:draft|item) (?:should|can) be closed|placeholder draft)\b/i;
 
-/** Parses at most three valid drafts (title, why, simplest; no criteria) from the planner session's output, dropping placeholder drafts. */
-export function parsePlannerDrafts(output: string): PlannerDraft[] {
+function parsePlannerRows(output: string): unknown[] | undefined {
   const trimmed = output.trim();
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed)?.[1]?.trim();
   const start = trimmed.indexOf('['), end = trimmed.lastIndexOf(']');
-  let parsed: unknown = null;
   for (const text of [fenced, trimmed, start >= 0 && end > start ? trimmed.slice(start, end + 1) : '']) {
     if (!text) continue;
-    try { parsed = JSON.parse(text); break; } catch { /* try next candidate */ }
+    try {
+      const parsed: unknown = JSON.parse(text);
+      const rows = Array.isArray(parsed) ? parsed : (parsed as { drafts?: unknown } | null)?.drafts;
+      return Array.isArray(rows) ? rows : undefined;
+    } catch { /* try next candidate */ }
   }
+  return undefined;
+}
+
+/** Parses at most three valid drafts (title, why, simplest; no criteria) from the planner session's output, dropping placeholder drafts. */
+export function parsePlannerDrafts(output: string): PlannerDraft[] {
   const drafts: PlannerDraft[] = [];
-  const listed = Array.isArray(parsed) ? parsed : (parsed as { drafts?: unknown } | null)?.drafts;
-  for (const row of Array.isArray(listed) ? listed : []) {
+  for (const row of parsePlannerRows(output) ?? []) {
     if (drafts.length >= maxPlannerDrafts) break;
     const entry = (row && typeof row === 'object' ? row : {}) as Record<string, unknown>;
     const [title, why, simplest, goal] = [cleanText(entry.title, 200), cleanText(entry.why, 300), cleanText(entry.simplest, 300), cleanText(entry.goal, 120)];
@@ -192,6 +198,30 @@ export function parsePlannerDrafts(output: string): PlannerDraft[] {
     drafts.push({ title, why, simplest, ...(goal ? { goal } : {}), ...(type ? { type } : {}), ...(priority !== undefined ? { priority } : {}) });
   }
   return drafts;
+}
+
+const oneLine = (text: string) => text.split('\n').map(line => line.trim()).filter(Boolean).join(' ');
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+
+function plannerStatedReason(output: string): string | null {
+  const rows = parsePlannerRows(output);
+  if (!rows) return oneLine(output).slice(0, 200) || null;
+  const first = rows[0] as Record<string, unknown> | null;
+  return (first && typeof first === 'object' ? cleanText(first.why, 200) || cleanText(first.title, 200) : '') || null;
+}
+
+export function plannerResult(filed: readonly string[], dropped: number, ended: { ok: boolean; output: string; failure?: string | null }, reply: string): string {
+  if (filed.length) return `Filed ${filed.length} draft(s): ${filed.join(', ')}${dropped ? ` (${count(dropped, 'more proposal')} dropped as duplicates of open items)` : ''}`;
+  const detail = ended.failure?.slice(0, 300) || oneLine(ended.output).slice(-300);
+  const said = plannerStatedReason(reply);
+  const cause = !ended.ok
+    ? `the run failed${detail ? `: ${detail}` : ' without output'}`
+    : dropped
+      ? `${count(dropped, 'proposal')} dropped as duplicates of open items`
+      : !reply.trim()
+        ? 'the reply was empty'
+        : said ? `no buildable work (the model said: ${said})` : 'no buildable work (the model answered [])';
+  return `Filed 0 draft(s): ${cause}`;
 }
 
 /** Starts one headless planner session beside the cycle when supply is low or empty and cooldown allows. */
