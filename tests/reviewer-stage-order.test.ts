@@ -2,10 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { reviewPrompt } from '../src/reviewer.js';
 import { reviewStandard } from '../src/review-prompt.js';
-import { mergeOne, mergeQueue, type MergePorts, type MergeTrialRun } from '../src/merge-writer/executor.js';
+import { mergeOne, mergeQueue, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import { trialAheadOfReviewReason } from '../src/model/merge-queue.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
 import type { Work } from '../src/model.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 
 const head = 'a'.repeat(40), base = 'b'.repeat(40), at = new Date(0).toISOString();
 // GY-3044 was held for results of these cases before the approval that starts their trial.
@@ -63,15 +64,14 @@ test('integration:reviewer-stage-order — approval starts the GY-3044 trial wit
         ...(name === badCase ? missing ? { missing: true } : { failingStep: 'step 1 failed' } : {}),
       })),
     };
-    const ports: MergePorts = {
-      baseBranch: 'main', now: () => 0, fetch: async () => base,
+    const ports = mergePortsFixture({
+      now: () => 0, fetch: async () => base,
       merge: async trialHead => { assert.equal(trialHead, head); return { mergeSha: head, files: run.files, addedOrModified: cases.map(name => `e2e/cases/${name}.json`) }; },
       trial: async (sha, _files, item) => {
         assert.equal(sha, head); assert.deepEqual(item.criteria, criteria); order.push('trial'); return run;
       },
       push: async sha => { assert.equal(sha, head); order.push('push'); return 'pushed'; },
-      holds: async () => false, record: async () => {},
-    };
+    });
     const result = await mergeOne(ports, work);
     assert.equal(result.outcome, badCase ? 'refused' : 'merged');
     assert.deepEqual(order, badCase ? ['trial'] : ['trial', 'push']);

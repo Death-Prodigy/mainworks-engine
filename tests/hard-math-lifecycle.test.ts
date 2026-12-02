@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { stopRun, watchBudget } from '../benchmarks/hard-math/lifecycle.js';
 import { command } from '../benchmarks/hard-math/process.js';
@@ -281,10 +282,9 @@ test('hard math real cycle cannot merge a final candidate arriving after the cer
   assert.equal(nextToMerge([submitted],{},now())?.id,'final','normal candidate is otherwise eligible before its benchmark certificate');
   const events:string[]=[];let freshReads=0;
   const effects={snapshot:async()=>{freshReads++;return {work:[submitted],now:at};},agents:()=>[],herdr:()=>({agents:[],available:true}),credentials:async()=>({}),closeSession:()=>{},dispatch:async()=>{},persist:async()=>{},
-    mergeWriter:{baseBranch:'main',now,fetch:async()=>base,merge:async(sha:string)=>({mergeSha:sha,files:['src/solver.mjs']}),
-      trial:async()=>({build:'pass',tests:{passed:1,failed:[],files:1},proofs:{'unit:workbench-contract':{executed:1,failed:0}},files:['tests/contract.test.mjs'],durationMs:1}),
-      push:async(sha:string)=>{events.push(`push:${sha}`);return 'pushed';},holds:async()=>false,record:async()=>{},
-    },
+    mergeWriter:mergePortsFixture({now,fetch:async()=>base,merge:async(sha:string)=>({mergeSha:sha,files:['src/solver.mjs']}),
+      trial:async()=>({build:'pass',tests:{passed:1,failed:[],files:1},proofs:{'unit:workbench-contract':{executed:1,failed:0}},files:['tests/contract.test.mjs'],durationMs:1,logTail:''}),
+      push:async(sha:string)=>{events.push(`push:${sha}`);return 'pushed';}}),
   } as any;
   const checked=new Map<string,boolean>(),state=emptyDaemonState(config);
   const initial={...submitted,candidate:null,submission:null};

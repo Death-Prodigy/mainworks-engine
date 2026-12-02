@@ -88,6 +88,14 @@ export function submittedWork(count: number, rows: readonly LedgerRow[], start: 
   });
 }
 
+/** Default MergePorts for tests: main branch, wall clock, fixture base tip, deterministic merge sha, passing trial, pushed push, holds false, no-op record; `overrides` replace any field. */
+export const mergePortsFixture = (overrides: Partial<MergePorts> = {}): MergePorts => ({
+  baseBranch: 'main', now: Date.now, fetch: async () => base,
+  merge: async (head, tip) => ({ mergeSha: sha(`merge:${head}:${tip}`), files: ['src/app.ts'] }),
+  trial: async () => ({ build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: ['tests/app.test.ts'], proofs: {} }),
+  push: async () => 'pushed', holds: async () => false, record: async () => {}, ...overrides,
+});
+
 /** Main's chain and the ledger of items GY-1..GY-`submitted`, with the ports a merge writer that launches detached trial runs needs. */
 export class CycleWorld {
   main = [base];
@@ -96,8 +104,8 @@ export class CycleWorld {
   constructor(public submitted: number, readonly start: number) {}
   snapshot(): Work[] { return submittedWork(this.submitted, this.ledgerEvents, this.start, this.main[0]!); }
   ports(): MergePorts {
-    return {
-      baseBranch: 'main', now: () => this.start,
+    return mergePortsFixture({
+      now: () => this.start,
       fetch: async () => this.main[0]!,
       merge: async (head, tip) => ({ mergeSha: sha(`merge:${head}:${tip}`), files: ['src/item.ts'] }),
       trial: async () => { throw new Error('these reads launch detached trial runs only'); },
@@ -108,7 +116,7 @@ export class CycleWorld {
         this.recorded.set(n, [...(this.recorded.get(n) ?? []), event]);
         this.ledgerEvents.push(ledgerRow(item.key, event));
       },
-    };
+    });
   }
 }
 
@@ -264,10 +272,10 @@ export async function trialFixtureRepo(label: string, headFiles: Record<string, 
 
 /** MergePorts for a trial-host-fault test: merges in `root`, records events to the test store API, and never pushes. */
 export function trialFaultPorts(options: { root: string; base: string; files: string[]; url: string; token: string; trial: MergePorts['trial']; trials?: Parameters<MergePorts['record']>[1][] }): MergePorts {
-  return {
-    baseBranch: 'main', now: Date.now, fetch: async () => options.base,
+  return mergePortsFixture({
+    fetch: async () => options.base,
     merge: async headSha => { const merged = await trialMerge(async args => git(options.root, ...args), { head: headSha, baseTip: options.base }); assert.ok('mergeSha' in merged); return { mergeSha: merged.mergeSha, files: options.files }; },
-    trial: options.trial, push: async () => { throw new Error('a trial-host fault never pushes'); }, holds: async () => false,
+    trial: options.trial, push: async () => { throw new Error('a trial-host fault never pushes'); },
     record: async (item, event) => { if (event.kind === 'trial') options.trials?.push(event); await apiOk(options.url, options.token, `work/${item.id}/merge-record`, { body: event }); },
-  };
+  });
 }
