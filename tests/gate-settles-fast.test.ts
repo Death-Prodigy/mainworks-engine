@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runGate, type GatePorts } from '../src/batch-gate.js';
+import { runGate } from '../src/batch-gate.js';
 import { batchGatePorts } from '../src/daemon/cycle-batch-gate.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { ServeLanding } from '../src/merge-writer/serve-revert.js';
 import type { Work } from '../src/model.js';
 import { git } from './helpers/git-repo.js';
-import { gateRecord, gateWorld } from './helpers/gate-world.js';
+import { gatePortsFixture, gateRecord, gateWorld } from './helpers/gate-world.js';
 
 // GY-3667: a batch gate settles in under 45 minutes. Every failing check that needs the verified
 // commit's verdict runs there in one run, the culprit search halves the batch's prefixes, and a
@@ -23,11 +23,8 @@ const batchOf = (size: number) => Array.from({ length: size }, (_, i) => landing
 function gatePorts(landings: ServeLanding[], fails: (commit: string, check: string, call: number) => boolean, flaky: Record<string, string> = {}, tests: string[] = ['test:tests/a.test.ts']) {
   let calls = 0;
   const runs: { commit: string; checks: string[] }[] = [], filed: string[] = [], reverted: string[] = [];
-  const ports: GatePorts = {
-    now: () => 0,
-    fetch: async () => landings.at(-1)!.sha,
-    landings: async () => landings,
-    files: async () => ['src/a.ts'],
+  const ports = gatePortsFixture({
+    now: () => 0, fetch: async () => landings.at(-1)!.sha, landings: async () => landings,
     catalog: async () => ['create-work-item', 'smoke', ...landings.map(entry => `case-${entry.item!.key.slice(3)}`)],
     core: async () => ['create-work-item', 'smoke'],
     run: async (commit, checks) => {
@@ -38,7 +35,7 @@ function gatePorts(landings: ServeLanding[], fails: (commit: string, check: stri
     revert: async culprit => { reverted.push(culprit.item.key); return { revertSha: 'e'.repeat(40) }; },
     file: async input => { filed.push(input.key); return { item: `GY-${100 + filed.length}` }; },
     flaky: check => flaky[check] ?? null,
-  };
+  });
   return { ports, runs, filed, reverted };
 }
 

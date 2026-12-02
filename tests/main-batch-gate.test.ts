@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { bootstrapGate, catalogBudgetMs, catalogFits, diagnosticsIntervalMs, gateCauses, gateHoldAttention, gateRunsMaxAgeMs, measuredCatalogMs, gateLimitMs, gateRecordPath, gateSummary, readGateRecord, revertRate, runDiagnostics, runGate, timeoutHold, writeGateRecord, type GatePorts, type GateRecord } from '../src/batch-gate.js';
+import { bootstrapGate, catalogBudgetMs, catalogFits, diagnosticsIntervalMs, gateCauses, gateHoldAttention, gateRunsMaxAgeMs, measuredCatalogMs, gateLimitMs, gateRecordPath, gateSummary, readGateRecord, revertRate, runDiagnostics, runGate, timeoutHold, writeGateRecord, type GateRecord } from '../src/batch-gate.js';
 import { appendReleaseNote, latestReleaseNote, readReleaseNotes, releaseNote, releaseNotesPath } from '../src/release-notes.js';
 import { RefusedResponse } from '../src/model/refusal.js';
 import { batchGateStep, noteBatchGateStopping } from '../src/daemon/cycle-batch-gate.js';
@@ -16,6 +16,7 @@ import { batchGateCauses } from '../src/daemon/master-stalled-delivery.js';
 import { checkoutRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 import type { Work } from '../src/model.js';
 import { deployPorts } from './helpers/deploy-ports.js';
+import { gatePortsFixture } from './helpers/gate-world.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } as NodeJS.ProcessEnv;
@@ -228,11 +229,8 @@ function gatePorts(landings: ServeLanding[], fails: (commit: string, check: stri
   let clock = options.clock ?? 0, calls = 0;
   const runs: { commit: string; checks: string[] }[] = [], filed: string[] = [], reverted: string[] = [];
   const tip = landings.at(-1)!.sha;
-  const ports: GatePorts = {
-    now: () => clock,
-    fetch: async () => reverted.length ? `${'f'.repeat(39)}${reverted.length}` : tip,
-    landings: async () => landings,
-    files: async () => ['src/a.ts'],
+  const ports = gatePortsFixture({
+    now: () => clock, fetch: async () => reverted.length ? `${'f'.repeat(39)}${reverted.length}` : tip, landings: async () => landings,
     catalog: async () => ['create-work-item', 'smoke', ...landings.flatMap(landing => landing.item!.criteria.flatMap(criterion => criterion.proofs.filter(proof => proof.startsWith('e2e:')).map(proof => proof.slice(4))))],
     core: async () => ['create-work-item', 'smoke'],
     run: async (commit, checks) => {
@@ -244,7 +242,7 @@ function gatePorts(landings: ServeLanding[], fails: (commit: string, check: stri
     },
     revert: async landing => { reverted.push(landing.item.key); return { revertSha: `${'e'.repeat(39)}${reverted.length}` }; },
     file: async input => { filed.push(input.key); },
-  };
+  });
   return { ports, runs, filed, reverted };
 }
 const sha = (n: number) => `${n}`.repeat(40).slice(0, 40);

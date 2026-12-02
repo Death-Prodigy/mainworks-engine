@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { gateRecordPath, readGateRecord, runGate, writeGateRecord, type GatePorts } from '../src/batch-gate.js';
+import { gateRecordPath, readGateRecord, runGate, writeGateRecord } from '../src/batch-gate.js';
 import type { ServeLanding } from '../src/merge-writer/serve-revert.js';
 import type { Work } from '../src/model.js';
 import { commandCase, cycleUntil, git, pipelineWorld, repository, worldLoop } from './helpers/pipeline-world.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
-import { gateRecord } from './helpers/gate-world.js';
+import { gatePortsFixture, gateRecord } from './helpers/gate-world.js';
 
 // GY-4337: Before bisecting, and between bisect steps, the release check runs the failing checks
 // once on main's newest tip; if they pass there, it drops the bisect, reverts nothing, and verifies
@@ -37,15 +37,13 @@ function gatePorts(
   const runs: { commit: string; checks: string[] }[] = [];
   const reverted: string[] = [];
   const logs: string[] = [];
-  const ports: GatePorts = {
-    now: () => clock,
-    fetch: async () => tip,
+  const ports = gatePortsFixture({
+    now: () => clock, fetch: async () => tip,
     landings: async (_from, to) => {
       const list = allLandings();
       const idx = list.findIndex(entry => entry.sha === to);
       return idx >= 0 ? list.slice(0, idx + 1) : list;
     },
-    files: async () => ['src/a.ts'],
     catalog: async () => ['create-work-item', 'smoke', ...allLandings().flatMap(entry => entry.item!.criteria.flatMap(c => c.proofs.filter(p => p.startsWith('e2e:')).map(p => p.slice(4))))],
     core: async () => ['create-work-item', 'smoke'],
     run: async (commit, checks) => {
@@ -61,9 +59,8 @@ function gatePorts(
       if ('revertSha' in result) tip = result.revertSha;
       return result;
     },
-    file: async () => ({ item: 'GY-999' }),
-    log: line => { logs.push(line); },
-  };
+    file: async () => ({ item: 'GY-999' }), log: line => { logs.push(line); },
+  });
   return { ports, runs, reverted, logs, setTip: (next: string) => { tip = next; } };
 }
 

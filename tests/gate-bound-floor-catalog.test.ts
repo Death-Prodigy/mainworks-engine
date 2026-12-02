@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { gateBoundMs, gateCeilingMs, gateLimitMs, runGate, type GatePorts } from '../src/batch-gate.js';
-import { gateRecord } from './helpers/gate-world.js';
+import { gateBoundMs, gateCeilingMs, gateLimitMs, runGate } from '../src/batch-gate.js';
+import { gatePortsFixture, gateRecord } from './helpers/gate-world.js';
 
 // GY-3523: with no verified run the bound stayed at the 45-minute floor, so a 55-minute catalog
 // timed out every time and never earned a sample. The floor is now 1.5 times the recorded
@@ -23,11 +23,8 @@ test('unit:gate-bound-floor-catalog — the floor is 1.5 times the recorded cata
 test('e2e:gate-bound-floor-catalog — a gate longer than 45 minutes and shorter than 1.5 times its catalog verifies', async () => {
   let clock = Date.parse('2026-11-18T08:00:00Z');
   const limits: number[] = [];
-  const ports: GatePorts = {
-    now: () => clock, fetch: async () => tip, landings: async () => [], files: async () => ['src/a.ts'], catalog: async () => [], core: async () => [],
-    run: async (_commit, _checks, _files, timeoutMs) => { limits.push(timeoutMs); clock += 60 * minute; return []; },
-    waiting: () => false, revert: async () => { throw new Error('unused'); }, file: async () => ({ item: null }),
-  };
+  const ports = gatePortsFixture({ now: () => clock, fetch: async () => tip, waiting: () => false,
+    run: async (_commit, _checks, _files, timeoutMs) => { limits.push(timeoutMs); clock += 60 * minute; return []; } });
   const record = gateRecord(verified, { catalogMs: 55 * minute });
   const outcome = await runGate(ports, record);
   assert.equal(outcome.outcome, 'verified', 'a 60-minute run fits the 82.5-minute bound');

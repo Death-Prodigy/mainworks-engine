@@ -3,12 +3,13 @@ import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
-import { bootstrapGate, catalogFits, gateRecordPath, readGateRecord, runGate, writeGateRecord, type GatePorts } from '../src/batch-gate.js';
+import { bootstrapGate, catalogFits, gateRecordPath, readGateRecord, runGate, writeGateRecord } from '../src/batch-gate.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { gatePortsFixture } from './helpers/gate-world.js';
 
 const start = Date.parse('2030-01-01T00:00:00Z'), short = 464_165;
 const repository = 'owner/project', verified = 'a'.repeat(40), tip = 'b'.repeat(40);
@@ -22,12 +23,8 @@ test('integration:release-check-timeout-recovers — a prior whole-catalog timeo
   ]) {
     assert.equal(catalogFits(seeded, start), false, 'a prior timeout disqualifies the whole catalog even with a short stored catalogMs');
     const selections: string[][] = [];
-    const ports: GatePorts = {
-      now: () => start, fetch: async () => tip, landings: async () => [], files: async () => ['app.ts'],
-      catalog: async () => ['smoke', 'unrelated'], core: async () => [], file: async () => ({ item: null }),
-      revert: async () => { throw new Error('unused'); },
-      run: async (_commit, checks) => { selections.push([...checks]); return []; },
-    };
+    const ports = gatePortsFixture({ now: () => start, fetch: async () => tip, files: async () => ['app.ts'], catalog: async () => ['smoke', 'unrelated'],
+      run: async (_commit, checks) => { selections.push([...checks]); return []; } });
     assert.equal((await runGate(ports, seeded)).outcome, 'verified');
     assert.deepEqual(selections, [['build', 'affected']], 'the next attempt runs the affected subset, not the whole catalog');
     assert.equal(seeded.verified, tip);

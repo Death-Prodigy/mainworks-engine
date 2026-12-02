@@ -6,6 +6,7 @@ import { fileLoopFault, gateFiledItem, type FaultItem } from '../src/daemon/cont
 import type { HostReading } from '../src/hosts.js';
 import type { Work } from '../src/model.js';
 import { cycleUntil, pipelineWorld, worldLoop } from './helpers/pipeline-world.js';
+import { gatePortsFixture } from './helpers/gate-world.js';
 import { workFixture } from './helpers/work-fixture.js';
 
 // GY-4436: When a trial's rerun clears three or more failed checks together, the loop files at most
@@ -145,20 +146,11 @@ test('integration:flake-burst-files-once — batch gate rerun clearing five chec
       return { item: result.action === 'unwired' ? null : result.item };
     };
 
-    const ports: GatePorts & { machines?: () => readonly HostReading[] } = {
-      now: () => now,
-      fetch: async () => tip,
-      landings: async () => [],
-      files: async () => ['src/foo.ts'],
-      catalog: async () => [],
-      core: async () => [],
-      run: async () => (++runs === 1 ? [...failingChecks] : []),
-      revert: async () => ({ held: 'unexpected' }),
-      file,
-      faultDedup: key => work.some(item => item.faultKey === key),
-      open: key => work.some(item => item.key === key && item.stage !== 'done'),
-      machines: () => hostReadings,
-    };
+    const ports = gatePortsFixture({
+      now: () => now, fetch: async () => tip, files: async () => ['src/foo.ts'], run: async () => (++runs === 1 ? [...failingChecks] : []),
+      revert: async () => ({ held: 'unexpected' }), file, machines: () => hostReadings,
+      faultDedup: key => work.some(item => item.faultKey === key), open: key => work.some(item => item.key === key && item.stage !== 'done'),
+    });
 
     const outcome = await runGate(ports, record);
     return { outcome, created };

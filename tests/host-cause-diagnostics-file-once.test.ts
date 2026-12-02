@@ -10,6 +10,7 @@ import { assertDispatchable } from '../src/master/dispatch.js';
 import { hostCauseRefusal } from '../src/model/loop-owned.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
+import { gatePortsFixture } from './helpers/gate-world.js';
 
 const asWork = (item: FaultItem, key: string, ready = false): Work => workFixture({
   id: `work-${key}`, key, title: item.title, description: item.description, type: item.type, priority: item.priority,
@@ -105,18 +106,12 @@ test('integration:host-cause-diagnostics-file-once — trial failures sharing on
   const record = bootstrapGate('cryptob1/huck', 'b'.repeat(40));
   const gateCreated: { key: string; title: string; description: string }[] = [];
   const seen = { assertions: { 'tests/x.test.ts': "EACCES: permission denied, open '/srv/mainworks/token'", 'tests/y.test.ts': "EACCES: permission denied, open '/srv/mainworks/token'" }, flaked: new Set<string>() };
-  await runGate({
-    now: () => now,
-    fetch: async () => 'c'.repeat(40),
-    landings: async () => [],
-    files: async () => ['src/foo.ts'],
-    catalog: async () => [],
-    core: async () => [],
+  await runGate(gatePortsFixture({
+    now: () => now, fetch: async () => 'c'.repeat(40), files: async () => ['src/foo.ts'],
     run: async (_commit, checks) => checks.includes('affected') ? ['test:tests/x.test.ts', 'test:tests/y.test.ts'] : [...checks],
-    revert: async () => ({ held: 'unexpected' }),
-    seen,
+    revert: async () => ({ held: 'unexpected' }), seen,
     file: async input => { gateCreated.push(input); return { item: `GY-${300 + gateCreated.length}` }; },
-  }, record);
+  }), record);
   assert.equal(gateCreated.length, 1, 'two known-red checks sharing one EACCES host cause file once');
   assert.match(gateCreated[0]!.key, /^host-cause:/);
   assert.match(gateCreated[0]!.description, /^next: operator\b/m);

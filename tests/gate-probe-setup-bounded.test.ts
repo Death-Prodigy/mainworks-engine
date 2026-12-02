@@ -2,13 +2,13 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { gateLimitMs, runGate, type GatePorts } from '../src/batch-gate.js';
+import { gateLimitMs, runGate } from '../src/batch-gate.js';
 import { heavyTrial } from '../src/daemon/cycle-merge-writer.js';
 import { declarationSlot, heldSlots, slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { trialFileTimeoutMs } from '../src/merge-writer/trial-load.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { patchEnv } from './helpers/env.js';
-import { gateRecord } from './helpers/gate-world.js';
+import { gatePortsFixture, gateRecord } from './helpers/gate-world.js';
 
 // GY-3659: a gate's verified-commit probe that hangs in setup (checkout, install, build) never
 // reaches its test runner, so GY-3620's per-file timeout never started and the probe sat holding
@@ -36,17 +36,10 @@ async function gateWithHangingProbeSetup(t: TestContext, probeCheck = check) {
   const hungSetup = new Promise<void>(resolve => { releaseHungSetup = resolve; });
 
   const record = gateRecord(verified);
-  const ports: GatePorts = {
-    now: () => clock,
-    waiting: () => {
-      if (inProbeSetup && !probeAborted && probeTicks++ > 0) clock += gateLimitMs;
-      return false;
-    },
-    fetch: async () => tip,
-    landings: async () => [],
-    files: async () => ['tests/hang-setup.test.ts'],
+  const ports = gatePortsFixture({
+    now: () => clock, fetch: async () => tip, files: async () => ['tests/hang-setup.test.ts'],
     catalog: async () => probeCheck.startsWith('e2e:') ? [probeCheck.slice(4)] : [],
-    core: async () => [],
+    waiting: () => { if (inProbeSetup && !probeAborted && probeTicks++ > 0) clock += gateLimitMs; return false; },
     run: async (commit, _checks, _files, _timeoutMs, signal, onStep) => {
       if (commit === tip) {
         steps.push(++tipRuns === 1 ? 'main' : 'rerun');
@@ -66,9 +59,7 @@ async function gateWithHangingProbeSetup(t: TestContext, probeCheck = check) {
         return [];
       });
     },
-    revert: async () => { throw new Error('unused'); },
-    file: async () => ({ item: null }),
-  };
+  });
 
   try {
     const outcome = await runGate(ports, record);
