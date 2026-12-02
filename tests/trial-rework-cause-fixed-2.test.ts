@@ -5,12 +5,12 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import { mergeOne, type MergePorts } from '../src/merge-writer/executor.js';
+import { mergeOne } from '../src/merge-writer/executor.js';
 import { runTrial } from '../src/merge-writer/trial.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
-import { cycleConfig, gitIdentity, localNpmTestRunner, trialPolicy } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, gitIdentity, localNpmTestRunner, mergePortsFixture, trialPolicy } from './helpers/merge-writer-cycle.js';
 
 // GY-3982: GY-3957's fix added its regression case to an existing test file. The trial's base-tip run ran the
 // base's own copy of that file, whose older cases pass, and refused the head as "the proof already passes
@@ -44,8 +44,7 @@ test(`${proof} — a bug fix that adds its failing-on-base case to an existing p
   git(root, 'checkout', '-q', 'main');
 
   const reads = mergeWriterReads(config, root, run, { base: await temporaryDirectory('trial-rework-cause-2-trials', tmpdir()), record: async () => {}, environment: { PATH: process.env.PATH! } });
-  const ports: MergePorts = { baseBranch: 'main', now: () => Date.parse('2030-01-01T00:00:00Z'), fetch: async () => base, merge: reads.merge, trial: reads.trial,
-    push: async () => 'pushed', holds: async () => false, record: async () => {} };
+  const ports = mergePortsFixture({ now: () => Date.parse('2030-01-01T00:00:00Z'), fetch: async () => base, merge: reads.merge, trial: reads.trial });
   const work = { id: 'w-3982', key: 'GY-3982', type: 'bug', title: 'fix', candidate: { sha: head, baseSha: base, pr: 1, branch: 'graphyard/gy-3982-1', author: 'worker' },
     submission: { epoch: 1, pr: 1 }, criteria: [{ id: 'AC-1', text: 'the bug is fixed', proofs: [proof] }] } as unknown as Work;
   const outcome = await mergeOne(ports, work);

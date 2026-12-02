@@ -5,13 +5,12 @@ import { dirname, join } from 'node:path';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { readTrialCpu } from '../src/merge-writer/trial-cpu.js';
 import { runTrial, trialMerge } from '../src/merge-writer/trial.js';
-import { type MergePorts } from '../src/merge-writer/executor.js';
 import { mergeWriterStep, mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import { trialRefusalHeld } from '../src/model/merge-queue.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { cycleConfig } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { withDatabase } from './helpers/postgres.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -70,19 +69,19 @@ async function trialWithHeat(heat: string, cycles: number, stdout = testTimeout)
   const { url, close } = await listen(server(engine, [{ ...coordinator, token }]));
   try {
     let work = await lifecycle(engine, operator, { type: 'chore', title: 'heat', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:works', 'e2e:fixture'] }] }, { claim: worker, workspace: { host: 'fixture', path: root, branch: 'graphyard/gy-1-1' }, submit: { head } });
-    const ports: MergePorts = {
-      baseBranch: 'main', now: Date.now, fetch: async () => base,
+    const ports = mergePortsFixture({
+      fetch: async () => base,
       merge: async sha => {
         const merged = await trialMerge(async args => git(root, ...args), { head: sha, baseTip: base });
         assert.ok('mergeSha' in merged); return { mergeSha: merged.mergeSha, files: ['build.mjs'] };
       },
       trial: async mergeSha => ({ ...await runTrial({ root, base: scratch, mergeSha, baseTip: base, changedFiles: ['build.mjs'], timeoutMs: 120_000,
         run, cores: 8, cpu: cpu.read, environment: { PATH: process.env.PATH! }, onAttempt: () => { attempts++; } }), files: ['tests/one.test.ts'], proofs: {} }),
-      push: async () => { throw new Error('a failed trial never pushes'); }, holds: async () => false,
+      push: async () => { throw new Error('a failed trial never pushes'); },
       record: async (item, event) => {
         await apiOk(url, token, `work/${item.id}/merge-record`, { body: event });
       },
-    };
+    });
     const config = cycleConfig({ url, hostId: 'fixture', masterAgentName: 'master' });
     const state = emptyDaemonState(config);
     const reworks: Work[] = [], after: { work: Work; queued: boolean; attempts: number }[] = [];

@@ -5,8 +5,9 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { defaultChildRun } from '../src/child-runner.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import { mergeOne, type MergePorts } from '../src/merge-writer/executor.js';
+import { mergeOne } from '../src/merge-writer/executor.js';
 import { loopConfig } from './helpers/loop-fixture.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { masterGuide } from '../src/master/guide.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -33,9 +34,8 @@ async function merge(type: Work['type'], proofs: string[], change: (root: string
   git(root, 'checkout', '-q', 'main');
   const reads = mergeWriterReads(config, root, (command, args, options) => defaultChildRun(command, args, { ...options, env: { ...process.env, ...identity, ...options?.env } }), { base: await temporaryDirectory('feature-case-trials', tmpdir()), record: async () => {}, environment: { PATH: process.env.PATH! } });
   const passing = Object.fromEntries(proofs.map(proof => [proof, { executed: 1, failed: 0 }]));
-  const ports: MergePorts = { baseBranch: 'main', now: () => Date.parse('2030-01-01T00:00:00Z'), fetch: async () => base, merge: reads.merge,
-    trial: async () => ({ build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: passing }),
-    push: async () => 'pushed', holds: async () => false, record: async () => {} };
+  const ports = mergePortsFixture({ now: () => Date.parse('2030-01-01T00:00:00Z'), fetch: async () => base, merge: reads.merge,
+    trial: async () => ({ build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: passing }) });
   return mergeOne(ports, { id: 'w-3168', key: 'GY-3168', type, title: 'grow', candidate: { sha: head, baseSha: base, pr: 1, branch: 'graphyard/gy-3168-1', author: 'worker' },
     submission: { epoch: 1, pr: 1 }, criteria: [{ id: 'AC-1', text: 'it grows', proofs }] } as unknown as Work);
 }

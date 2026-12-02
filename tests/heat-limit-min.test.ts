@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { loopConfigWithToken, loopEffects, loopState } from './helpers/loop-fixture.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { apiOk } from './helpers/api.js';
 import { daemonStatePath, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
@@ -15,7 +16,6 @@ import { masterStatusReport } from '../src/cli/master-status.js';
 import type { MasterConfig, WorkerProfile } from '../src/master/profiles.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import type { MergePorts } from '../src/merge-writer/executor.js';
 import type { Principal, Work } from '../src/model.js';
 
 // The filed fixture owes an E2E proof, like any chore: this change's own case (e2e/cases/heat-limit-laptop.json).
@@ -92,11 +92,7 @@ test(`${proof} — with crit-105C sensors the limit is 85C: at 96C (the hottest 
   let stat = 0;
   const ticks: (string | undefined)[] = [];
   const dispatched: string[] = [];
-  const ports: MergePorts = {
-    baseBranch: 'main', now: () => Date.now(), fetch: async () => 'b'.repeat(40),
-    merge: async () => { throw new Error('nothing to merge'); }, trial: async () => { throw new Error('nothing to trial'); },
-    push: async () => 'pushed', holds: async () => false, record: async () => {},
-  };
+  const ports = mergePortsFixture({ fetch: async () => 'b'.repeat(40), merge: async () => { throw new Error('nothing to merge'); }, trial: async () => { throw new Error('nothing to trial'); } });
   const daemon = loopEffects({
     snapshot: coordinationSnapshot,
     credentials: async () => ({ w1: { available: true, reason: null } }),
