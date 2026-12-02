@@ -9,7 +9,7 @@ import { hostShimScript, hostShimVerbs, missingHelperVerbs, missingTrialVerbs } 
 import { readHostReadings } from '../src/hosts.js';
 import { composeBundle, type AdapterContext } from '../src/install/adapters.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { readShardHosts } from '../src/merge-writer/remote-shards.js';
 import { trialContainerLaunch } from '../src/merge-writer/trial-container.js';
 import { gateCpuShares, trialLoad } from '../src/merge-writer/trial-load.js';
@@ -147,10 +147,7 @@ test(`${proof} — under CPU saturation from a trial container on the same host 
   // Lead status shows the server's last reconciliation time in one line and does not flag it when under 10 s.
   const directory = await temporaryDirectory('gy-4490-status');
   const { root } = await gitRepo({ root: join(directory, 'checkout') });
-  const config = masterConfigSchema.parse({
-    version: 1, url, repository: 'owner/project', credentialFile: join(directory, 'coordinator.token'),
-    cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main', githubAppId: 1234, masterAgentName: 'master', workers: [],
-  });
+  const config = loopConfig({ url, credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master' });
   const masterApi = async (path: string) => {
     const { status, body } = await api(url, admin, path);
     if (status >= 400) throw Object.assign(new Error(body?.error ?? `HTTP ${status}`), { status });
@@ -236,10 +233,7 @@ sys.exit(0)
 test(`${proof} — status flags reconciliation when it exceeds 10 seconds and clears when within 10 seconds`, async () => {
   const dir = await temporaryDirectory('gy-4490-slow-reconcile');
   const { root } = await gitRepo({ root: join(dir, 'checkout') });
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'http://127.0.0.1:4310', repository: 'owner/project', credentialFile: join(dir, 'coordinator.token'),
-    cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main', githubAppId: 1234, masterAgentName: 'master', workers: [],
-  });
+  const config = loopConfig({ url: 'http://127.0.0.1:4310', credentialFile: join(dir, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master' });
   const nowIso = new Date().toISOString();
   const statusWith = (ms: number) => masterStatusReport(root, config, async (path: string) => {
     if (path === 'slowest-query') return { slowest: null, lockHold: null, lastReconcile: { at: nowIso, ms } };

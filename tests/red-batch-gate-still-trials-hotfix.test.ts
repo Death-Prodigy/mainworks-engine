@@ -13,7 +13,7 @@ import { emptyDaemonState } from '../src/daemon/state.js';
 import { batchGateFlights } from '../src/daemon/trial-slots.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { TrialRunnerError } from '../src/merge-writer/trial.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import type { Observation, Work } from '../src/model/work.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -80,11 +80,7 @@ function makeItem(id: string, key: string, title: string, baseTip: string, creat
 test('integration:red-batch-gate-still-trials-hotfix — when the batch gate on main fails naming no failing test, the red gate does not retry every cycle, a Hotfix and a batch-gate-repaired item trial and merge, and ordinary items still wait for the gate', { timeout: 60_000 }, async t => {
   const world = await fixture('red-batch-gate-hotfix');
   patchEnv({ [slotsDirectoryVariable]: join(world.base, 'heavy-jobs') }, t);
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', credentialFile: '/outside/coordinator.token', cliPath: '/bin/graphyard',
-    repository, baseBranch: 'main', githubAppId: 1234, hostId: 'machine-a', masterAgentName: 'graphyard-master-project',
-    workers: [], run: { mergeWriter: { deployKeyFile: '/keys/deploy', parallel: 2 } },
-  });
+  const config = loopConfig({ cliPath: '/bin/graphyard', run: { mergeWriter: { deployKeyFile: '/keys/deploy', parallel: 2 } } });
 
   const ordinary = makeItem('w10', 'GY-10', 'Ordinary feature waiting in test', world.redTip, start - 120_000);
   const hotfix = makeItem('w4159', 'GY-4159', 'Hotfix: repair red batch gate', world.redTip, start - 60_000);

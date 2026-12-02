@@ -17,7 +17,8 @@ import { closureHandle, launchedSessionHandle, reconcileSessionLiveness, session
 import { dispatchEffects, type DispatchEffects } from '../src/dispatch/effects.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
-import { masterConfigSchema, sessionAgentName } from '../src/master/profiles.js';
+import { sessionAgentName } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { selectAccount } from '../src/master/environments.js';
 import { launchGraceMs } from '../src/model/registry.js';
 import { registryFixture } from './helpers/registry-fixture.js';
@@ -63,9 +64,8 @@ let sequence = 0;
 const reviewOnly = { criteria: [{ id: 'AC-1', text: 'Read it', proofs: ['manual:by-hand', 'e2e:fixture'] }] };
 const submitted = (overrides: Record<string, unknown> = {}) => lifecycle(engine, operator, { type: 'chore',  title: `Session liveness ${++sequence}`, criteria: [{ id: 'AC-1', text: 'Proven', proofs: [PROOF, 'e2e:fixture'] }], ...overrides }, { claim: worker, submit: {} });
 
-const fleetConfig = masterConfigSchema.parse({
-  version: 1, url: 'https://graphyard.example', credentialFile: '/outside/master.token', cliPath: '/outside/graphyard.mjs',
-  repository: 'owner/project', baseBranch: 'main', githubAppId: 15368, hostId: 'host-1', masterAgentName: 'm', herdrWorkspace: 'wF',
+const fleetConfig = loopConfig({
+  credentialFile: '/outside/master.token', cliPath: '/outside/graphyard.mjs', githubAppId: 15368, hostId: 'host-1', masterAgentName: 'm', herdrWorkspace: 'wF',
   workers: [{ name: 'claude-worker', principal: worker.id, agentName: 'work-claude', mode: 'launch', kind: 'claude', credentialFile: '/outside/worker.token', approvals: 'auto' }],
   reviewer: { appId: 4242, installationId: 99, slug: 'graphyard-reviewer', credentialFile: '/outside/reviewer.json', boundAt: '2026-09-01T00:00:00.000Z' },
   // Concurrency 1 declared: the automatic profile's unset concurrency reads as automaticReviewerConcurrency (GY-1072), and these tests are about one slot.

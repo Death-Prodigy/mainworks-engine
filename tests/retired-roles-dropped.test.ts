@@ -16,6 +16,7 @@ import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { lifecycle } from './helpers/work-lifecycle.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
 
 const retired = ['approver', 'escalation-handler', 'diagnostician', 'doctor', 'acceptance', 'planner'];
@@ -99,7 +100,7 @@ test('e2e:retired-roles-dropped — an ordinary worker blocker reaches the regis
     let item = await lifecycle(engine, admin, { title: 'Fixture implementation', type: 'chore', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['e2e:retired-roles-dropped'] }] }, { claim: worker });
   const reason = 'Fixture dependency is unavailable';
   item = await engine.execute(worker, 'blocked', item.id, { epoch: item.epoch, reason }, randomUUID());
-  const config = masterConfigSchema.parse(base), state = emptyDaemonState(config), prompts: string[] = [];
+  const config = loopConfig({ ...base, githubAppId: undefined }), state = emptyDaemonState(config), prompts: string[] = [];
   state.master.session = 'registered-master';
   const effects = { snapshot: async () => ({ work: [item], now: new Date().toISOString() }), agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'working' }],
     credentials: async () => ({}), closeSession: () => {}, persist: async () => {}, dispatch: async () => { assert.fail('blocked work must not launch'); },

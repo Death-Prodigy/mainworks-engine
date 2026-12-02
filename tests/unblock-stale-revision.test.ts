@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { useTestStore } from './helpers/test-store.js';
 import type { Engine } from '../src/engine.js';
 import type { Principal, Work } from '../src/model.js';
-import { masterConfigSchema, type MasterConfig } from '../src/master/profiles.js';
+import type { MasterConfig } from '../src/master/profiles.js';
+import { loopConfigWithToken } from './helpers/loop-fixture.js';
 import { runAutonomyCommand, type AutonomyDependencies } from '../src/master/autonomy.js';
 import { unblockAttempts } from '../src/master/unblock.js';
 import type { Store } from '../src/store.js';
@@ -32,7 +32,6 @@ const roster = [operator, coordinator, implementer];
 const credentials = roster.map(principal => ({ ...principal, token: `unblock-${principal.id}-${'x'.repeat(32)}` }));
 const token = (principal: Principal) => credentials.find(credential => credential.id === principal.id)!.token;
 const master = { id: 'master-operator', token: `master-operator-${'m'.repeat(32)}`, capabilities: [] };
-const root = fileURLToPath(new URL('..', import.meta.url));
 let store: Store, engine: Engine, url: string;
 let masterRoot: string, credentialDirectory: string, config: MasterConfig;
 
@@ -70,11 +69,10 @@ useTestStore('unblock-stale-revision', { repository, credentials }, async ctx =>
   masterRoot = await temporaryDirectory('unblock-root');
   await gitRepo({ root: masterRoot });
   await writeFile(join(masterRoot, '.gitignore'), '.graphyard/\n');
-  credentialDirectory = await temporaryDirectory('unblock-credentials');
-  await writeFile(join(credentialDirectory, 'master.token'), token(coordinator), { mode: 0o600 });
-  await writeFile(join(credentialDirectory, 'master-operator.token'), master.token, { mode: 0o600 });
-  config = masterConfigSchema.parse({ version: 1, url, credentialFile: join(credentialDirectory, 'master.token'), cliPath: join(root, 'bin/graphyard.mjs'), repository, baseBranch: 'main', githubAppId: 1234, hostId: 'unblock-host', masterAgentName: 'graphyard-master-unblock',
-    operatorAgent: { id: master.id, credentialFile: join(credentialDirectory, 'master-operator.token') } });
+  ({ directory: credentialDirectory, config } = await loopConfigWithToken('unblock-credentials', { url, repository, hostId: 'unblock-host', masterAgentName: 'graphyard-master-unblock' }, token(coordinator)));
+  const operatorToken = join(credentialDirectory, 'master-operator.token');
+  await writeFile(operatorToken, master.token, { mode: 0o600 });
+  config = { ...config, operatorAgent: { id: master.id, credentialFile: operatorToken } };
 });
 
 test('unit:unblock-retries-stale-revision a heartbeat between the read and the write is retried on the reloaded revision and the blocker clears', async () => {

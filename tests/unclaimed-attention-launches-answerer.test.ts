@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
-import { masterConfigSchema } from '../src/master/profiles.js';
+import { loopConfig } from './helpers/loop-fixture.js';
 import { NoHealthyAccountError } from '../src/master/environments.js';
 import { openHumanOnly } from '../src/model/human-request.js';
 import type { Work } from '../src/model.js';
@@ -37,11 +37,7 @@ function refusedItem(): Work {
 
 async function fixture(launch: () => Promise<{ agentName: string; pane: string; runtime: string; account: string; session: string }>) {
   const directory = await temporaryDirectory('unclaimed-attention');
-  const config = masterConfigSchema.parse({
-    version: 1, url: 'https://graphyard.example', repository: 'owner/project', credentialFile: join(directory, 'coordinator.token'),
-    cliPath: '/bin/graphyard', hostId: 'test-host', baseBranch: 'main', githubAppId: 1234, masterAgentName: 'master', workers: [],
-    run: { masterHeartbeatMinutes: 240 },
-  });
+  const config = loopConfig({ credentialFile: join(directory, 'coordinator.token'), cliPath: '/bin/graphyard', hostId: 'test-host', masterAgentName: 'master', run: { masterHeartbeatMinutes: 240 } });
   const launches: string[] = [], reports: { key: string; event: unknown }[] = [];
   let work = [refusedItem()];
   let now = Date.parse(at);
