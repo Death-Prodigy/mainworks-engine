@@ -1,0 +1,6 @@
+{
+  "kind": "command",
+  "name": "A planner run that files no drafts says why in its result line: how many proposals duplicate exclusion dropped, that the reply was empty, or how the run failed, shown in master status (GY-4597)",
+  "run": "node --import tsx tests/helpers/run-tests.ts tests/planner-empty-run-reason.test.ts",
+  "timeoutSeconds": 60
+}

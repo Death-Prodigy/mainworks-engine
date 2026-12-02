@@ -31,6 +31,8 @@ export const unknownWorkCode = 'work-not-found';
 export const sessionExpiredCode = 'session_expired';
 /** GY-4532: the 409 body's code when a heartbeat or release targets an epoch whose lease ended on submission. */
 export const submittedEpochCode = 'lease-ended-submitted';
+export const duplicateTitleCode = 'duplicate-title';
+
 export function demandWork<T>(work: T | undefined | null): asserts work is T {
   if (!work) throw new Refusal('Work item not found', 404, { code: unknownWorkCode });
 }

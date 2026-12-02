@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { unauthorizedProofs } from '../../model/proof.js';
-import { admin, deploySmokeProof, deploySmokeRequired, demand, singleCaseWarnings } from '../../model.js';
+import { admin, deploySmokeProof, deploySmokeRequired, demand, duplicateTitleCode, Refusal, singleCaseWarnings } from '../../model.js';
 import type { Work } from '../../model.js';
 import { resolveScenario } from '../../scenarios.js';
 import type { Ctx } from './types.js';
@@ -15,7 +15,7 @@ export async function open(c: Omit<Ctx, 'work'> & { work?: Work }): Promise<Work
   } else if (actor.role !== 'reporter' && actor.role !== 'caretaker') admin(actor);
   const titleKey = data.title.trim().toLowerCase();
   const duplicate = all.find(w => w.stage !== 'done' && w.title.trim().toLowerCase() === titleKey);
-  demand(!duplicate, `An open item already has this title: ${duplicate?.key}`, 409);
+  if (duplicate) throw new Refusal(`An open item already has this title: ${duplicate.key}`, 409, { code: duplicateTitleCode });
   const dependencies = resolveDependencies(data.dependencies, all);
   const rawCriteria = data.criteria.length
     ? data.criteria

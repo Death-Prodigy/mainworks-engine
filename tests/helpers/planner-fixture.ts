@@ -114,7 +114,7 @@ export interface PlannerCycleOptions {
   workSnapshot?: boolean;
   growingSourceFiles?: () => Promise<readonly GrowingSourceFile[]> | readonly GrowingSourceFile[];
   plannerOutput?: string | ((pass: number) => string);
-  createWork?: (payload: Record<string, unknown>) => Promise<{ key?: string } | null>;
+  createWork?: (payload: Record<string, unknown>, idempotencyKey: string) => Promise<{ key?: string } | null>;
   dispatch?: (item: Work, now: number, setWork: (next: Work[]) => void, getWork: () => Work[]) => Promise<{ pane: string; epoch: number }>;
 }
 
@@ -215,9 +215,9 @@ export async function plannerCycleFixture(options: PlannerCycleOptions = {}) {
                 if (typeof options.plannerOutput === 'function') return options.plannerOutput(pass);
                 return options.plannerOutput ?? defaultPlannerOutput(pass);
               },
-              createWork: async payload => {
+              createWork: async (payload, idempotencyKey) => {
                 createdPayloads.push(payload);
-                if (options.createWork) return options.createWork(payload);
+                if (options.createWork) return options.createWork(payload, idempotencyKey);
                 const key = `GY-${++nextNum}`;
                 const item = makeWork(
                   key,
