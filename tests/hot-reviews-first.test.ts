@@ -11,10 +11,9 @@ import { daemonStatePath, emptyDaemonState, type DaemonState } from '../src/daem
 import { runCycle } from '../src/daemon/cycle.js';
 import { mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { cpuCelsius } from '../src/daemon/cpu-pressure.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { MasterConfig, WorkerProfile } from '../src/master/profiles.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
@@ -69,7 +68,7 @@ function effects(config: MasterConfig, herdr: { agents: HerdrAgent[] }, reading:
   const seen = { dispatched: [] as string[], trials: 0, closed: [] as string[], ticks: [] as (string | undefined)[], order: [] as string[] };
   const ports = mergePortsFixture({ fetch: async () => tip,
     trial: async () => { seen.trials += 1; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { [proof]: { executed: 1, failed: 0 }, 'e2e:hot-reviews-first': { executed: 1, failed: 0 } } }; } });
-  const daemon: DaemonEffects = {
+  const daemon = loopEffects({
     snapshot: coordinationSnapshot,
     agents: () => herdr.agents, herdr: () => ({ agents: herdr.agents, available: true }),
     credentials: async () => ({ w1: { available: true, reason: null } }),
@@ -80,7 +79,7 @@ function effects(config: MasterConfig, herdr: { agents: HerdrAgent[] }, reading:
     mergeWriter: ports as MergeWriterReads,
     // A trial's launch is the merge flight the merge writer persists for it; the container start follows inside the flight.
     persist: async state => { if (state.mergeWriter.inFlights?.length && !seen.order.includes('trial')) seen.order.push('trial'); },
-  };
+  });
   return { daemon, seen };
 }
 

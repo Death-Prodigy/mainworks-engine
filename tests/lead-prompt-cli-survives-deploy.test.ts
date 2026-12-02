@@ -11,9 +11,8 @@ import { masterHandover, masterRequest } from '../src/master/master-session.js';
 import { messageCauses } from '../src/daemon/master-stalled-delivery.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import type { MasterConfig } from '../src/master/profiles.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { harnessDecision } from './helpers/harness-decision.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -103,13 +102,9 @@ test('integration:lead-prompt-cli-survives-deploy — Lead launch, handover and 
   state.master.pane = 'pane-1';
   state.master.startedAt = '2030-04-01T00:00:00.000Z';
   const now = Date.parse('2030-04-01T01:00:00.000Z');
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [workFixture({ key: 'GY-1', stage: 'ready', ready: true })], now: new Date(now).toISOString() }),
-    agents: () => [{ name: config.masterAgentName, pane_id: 'pane-1', agent: 'claude', agent_status: 'idle' }],
-    credentials: async () => ({}),
-    closeSession: () => {},
-    dispatch: async () => {},
-    persist: async () => {},
+    herdr: () => ({ agents: [{ name: config.masterAgentName, pane_id: 'pane-1', agent: 'claude', agent_status: 'idle' }], available: true }),
     dispatchTick: async () => {},
     recordSession: async () => {},
     removeWorktree: async () => true,
@@ -117,7 +112,7 @@ test('integration:lead-prompt-cli-survives-deploy — Lead launch, handover and 
       launch: async () => { throw new Error('unexpected launch'); },
       wake: async (_target, text) => { wakes.push(text); },
     },
-  };
+  });
   await runCycle(config, state, effects, () => now);
   assert.equal(wakes.length, 1, 'daemon cycle emitted a heartbeat wake prompt');
   const heartbeatPrompt = wakes[0]!;

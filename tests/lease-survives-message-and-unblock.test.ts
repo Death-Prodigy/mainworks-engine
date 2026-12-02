@@ -18,7 +18,7 @@ import type { Principal, Work } from '../src/model.js';
 import { emptyDaemonState, daemonStateSchema, writeDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 
 const admin: Principal = { id: 'fixture-admin', role: 'admin' };
 const worker: Principal = { id: 'worker-a', role: 'worker' };
@@ -116,13 +116,12 @@ describe('lease-survives-message-and-unblock', { concurrency: true }, () => {
       let launches = 0;
       let lastRun = '';
       const launch = async (item: Work) => { const run = await f.dispatch(item, 50); launches++; lastRun = run.run; return run; };
-      const effects: DaemonEffects = {
-        agents: () => [], credentials: async () => ({ launch: { available: true, reason: null } }),
+      const effects = loopEffects({
+        credentials: async () => ({ launch: { available: true, reason: null } }),
         snapshot: async () => ({ work: [await f.stored(work.id)], now: new Date().toISOString() }),
-        closeSession: () => {}, persist: async () => {},
         sessionScreen: async () => (await f.runLog(work, lastRun)).body.lines.map((line: { text: string }) => line.text).join('\n'),
         dispatch: launch,
-      };
+      });
       let state = emptyDaemonState(config);
       await launch(work);
       const end = async () => {

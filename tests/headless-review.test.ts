@@ -27,7 +27,7 @@ import { headlessArgs, headlessKind } from '../src/headless-argv.js';
 import { readRunMeta, runAlive } from '../src/runner/pi.js';
 import { runDaemon } from '../src/daemon/run.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { loopRunAdoption } from '../src/daemon/run-adoption.js';
 import { existsSync, readdirSync } from 'node:fs';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -239,7 +239,7 @@ test('integration:headless-run-survives-loop-restart — a headless review in fl
 
   // The loop stops (as its unit's restart stops it): the line counts the run it leaves running, and signals none.
   const config = { url, repository: 'owner/project', run: { intervalSeconds: 30 } } as never;
-  const effects = { persist: async () => {}, snapshot: async () => { throw new Error('the control plane is offline'); }, agents: () => [], credentials: async () => ({}) } as unknown as DaemonEffects;
+  const effects = loopEffects({ snapshot: async () => { throw new Error('the control plane is offline'); } });
   const lines: string[] = [];
   await runDaemon(config, emptyDaemonState(config), effects, { once: true, intervalMs: 5, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: line => lines.push(line) });
   assert.ok(lines.some(line => /stopping: left 1 headless run\(s\) running, detached/.test(line)), lines.join('\n'));
@@ -250,7 +250,7 @@ test('integration:headless-run-survives-loop-restart — a headless review in fl
 
   // The next loop adopts it on start; the child answers, and that loop posts and records its verdict.
   const next: string[] = [];
-  await runDaemon(config, emptyDaemonState(config), { ...effects, adoptRuns: loopRunAdoption(root, () => config) } as unknown as DaemonEffects,
+  await runDaemon(config, emptyDaemonState(config), { ...effects, adoptRuns: loopRunAdoption(root, () => config) },
     { once: true, intervalMs: 5, identity: { pid: process.pid, host: 'machine-a' }, signals: ['SIGUSR2'], log: line => next.push(line) });
   assert.ok(next.some(line => line.includes(`adopted 1 headless run(s): ${launched.agentName} (reviewer for GY-9113)`)), next.join('\n'));
   assert.ok(next.some(line => /stopping: left 1 headless run\(s\) running, detached/.test(line)), 'its own stop counts the adopted run too');

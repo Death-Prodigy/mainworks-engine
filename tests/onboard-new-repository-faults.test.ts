@@ -11,8 +11,7 @@ import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { emptyDaemonState, writeDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { masterLaunchBackoffAfter, masterLaunchKey, masterLaunchRetryMs, runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { type MasterConfig } from '../src/master/profiles.js';
 import { awaitRuntimeStart, SessionStartError, startAgentSession } from '../src/master/launch.js';
@@ -274,16 +273,11 @@ test('e2e:onboard-new-repository-faults — a launch that fails the same way thr
   const state: DaemonState = emptyDaemonState(config);
   const failure = 'the claude runtime exited back to the shell in pane w1V:p9 before it was ready: its command names claude, which is not installed on this host';
   let launches = 0;
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [] as Work[], now: new Date(clock).toISOString() }),
-    agents: () => [],
-    herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}),
     dispatch: async () => { throw new Error('no work to dispatch'); },
-    closeSession: () => {},
-    persist: async () => {},
     masterSession: { launch: async () => { launches++; throw new Error(failure); } },
-  };
+  });
   let clock = Date.now();
   const cycle = () => runCycle(config, state, effects, () => clock);
 

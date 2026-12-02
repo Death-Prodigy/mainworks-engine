@@ -271,7 +271,7 @@ test('hard math fixture polling waits for authoritative offers, stops at its pol
 
 test('hard math real cycle cannot merge a final candidate arriving after the certified snapshot and repairs rejection before retry',async()=>{
   const {runCertifiedCycle}=await import('../benchmarks/hard-math/cycle.js');
-  const {loopConfig}=await import('./helpers/loop-fixture.js');
+  const {loopConfig,loopEffects}=await import('./helpers/loop-fixture.js');
   const {emptyDaemonState}=await import('../src/daemon/state.js');
   const {mergeWriterIdle}=await import('../src/daemon/cycle-merge-writer.js');
   const {nextToMerge}=await import('../src/merge-writer/executor.js');
@@ -281,11 +281,11 @@ test('hard math real cycle cannot merge a final candidate arriving after the cer
     gates:['ready','build','review'].map(name=>({name,passed:true,reasons:[]})),observation:{source:'control-plane',candidate:{sha:head,baseSha:base},files:['src/solver.mjs'],checks:[],reviews:[],merged:false,mergeSha:null,mergeable:true,baseTip:base,baseTipContained:true,at} as never}) as any;
   assert.equal(nextToMerge([submitted],{},now())?.id,'final','normal candidate is otherwise eligible before its benchmark certificate');
   const events:string[]=[];let freshReads=0;
-  const effects={snapshot:async()=>{freshReads++;return {work:[submitted],now:at};},agents:()=>[],herdr:()=>({agents:[],available:true}),credentials:async()=>({}),closeSession:()=>{},dispatch:async()=>{},persist:async()=>{},
+  const effects=loopEffects({snapshot:async()=>{freshReads++;return {work:[submitted],now:at};},
     mergeWriter:mergePortsFixture({now,fetch:async()=>base,merge:async(sha:string)=>({mergeSha:sha,files:['src/solver.mjs']}),
       trial:async()=>({build:'pass',tests:{passed:1,failed:[],files:1},proofs:{'unit:workbench-contract':{executed:1,failed:0}},files:['tests/contract.test.mjs'],durationMs:1,logTail:''}),
       push:async(sha:string)=>{events.push(`push:${sha}`);return 'pushed';}}),
-  } as any;
+  });
   const checked=new Map<string,boolean>(),state=emptyDaemonState(config);
   const initial={...submitted,candidate:null,submission:null};
   const certify=async(item:any)=>{events.push(`certify:${item.candidate.sha}`);return true;};

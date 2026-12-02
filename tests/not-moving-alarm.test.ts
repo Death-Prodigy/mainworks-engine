@@ -8,8 +8,7 @@ import { deriveNotMoving, formatNotMovingLines, type NotMovingItem } from '../sr
 import { flowKinds } from '../src/server/flow.js';
 import { emptyDaemonState, daemonStatePath } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { notMovingLine } from '../web/lead-feed.js';
@@ -204,19 +203,15 @@ test('integration:not-moving-items-reach-status-wake-and-lead-page — oldest fi
   const wakes: string[] = [];
   const openWork = items.map(i => workFixture({ id: `id-${i.key}`, key: i.key, title: i.title, stage: i.stage as Work['stage'], ready: true, stageEnteredAt: at(-i.ageMs) }));
 
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: openWork, now: new Date(clock).toISOString() }),
     flow: async () => ({ notMoving: currentNotMoving }),
-    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }],
-    credentials: async () => ({}),
-    closeSession: () => {},
-    dispatch: async () => ({}),
-    persist: async () => {},
+    herdr: () => ({ agents: [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }], available: true }),
     masterSession: {
       wake: async (_target, text) => { wakes.push(text); },
       launch: async () => ({ agentName: 'master', pane: 'pM', runtime: 'codex', account: 'a', session: 's' }),
     },
-  };
+  });
 
   // Cycle 1: wakes with the 5 oldest items + count of rest.
   await runCycle(config, state, effects, () => clock);
@@ -293,19 +288,15 @@ test('integration:held-item-not-alarmed — held item with reason is shown as he
   let flowResult: { notMoving: NotMovingItem[] } | null = { notMoving: derived.notMoving };
   const wakes: string[] = [];
   const openWork = [heldItem, stalledItem];
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: openWork, now: new Date(clock).toISOString() }),
     flow: async () => flowResult,
-    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }],
-    credentials: async () => ({}),
-    closeSession: () => {},
-    dispatch: async () => ({}),
-    persist: async () => {},
+    herdr: () => ({ agents: [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }], available: true }),
     masterSession: {
       wake: async (_target, text) => { wakes.push(text); },
       launch: async () => ({ agentName: 'master', pane: 'pM', runtime: 'codex', account: 'a', session: 's' }),
     },
-  };
+  });
 
   // Pass 1 (t = 0): wakes once for GY-4011, never mentions GY-4010.
   await runCycle(config, state, effects, () => clock);

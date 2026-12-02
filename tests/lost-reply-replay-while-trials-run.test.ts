@@ -11,11 +11,10 @@ import { git, gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { mergeRecordKey, mergeWriterIdle, mergeWriterReads, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergePorts, MergeRecordEvent, MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { Principal, Work } from '../src/model.js';
@@ -139,12 +138,11 @@ test('unit:lost-reply-is-replayed-while-trials-run — lost progress reply with 
     holds: async commit => pushed.has(commit), record,
   });
 
-  const effects = {
-    agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
+  const effects = loopEffects({
     snapshot: async () => ({ work: works(), now: iso(now) }),
-    closeSession: () => {}, dispatch: async () => {}, persist: async () => {}, rework: async () => {},
+    rework: async () => {},
     mergeWriter: reads,
-  } as unknown as DaemonEffects;
+  });
 
   const state = emptyDaemonState(config);
   // Cycle 1: A (GY-1), D (GY-4), E (GY-5) start trials concurrently (shared file prevents batching).
@@ -234,12 +232,11 @@ test('unit:lost-reply-is-replayed-while-trials-run — lost progress reply with 
     push: async (mergeSha, baseTip) => { if (baseTip !== tip2) return 'rejected'; tip2 = mergeSha; pushed2.add(mergeSha); return 'pushed'; },
     holds: async commit => pushed2.has(commit), record: record2,
   });
-  const effects2 = {
-    agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
+  const effects2 = loopEffects({
     snapshot: async () => ({ work: works2(), now: iso(now2) }),
-    closeSession: () => {}, dispatch: async () => {}, persist: async () => {}, rework: async () => {},
+    rework: async () => {},
     mergeWriter: reads2,
-  } as unknown as DaemonEffects;
+  });
 
   // Start A (GY-11), its trial-step fails and joins unconfirmed.
   await runCycle(config, state2, effects2, () => now2);
@@ -422,12 +419,11 @@ test('integration:dropped-record-reply-does-not-stall-other-items — dropping t
 
   let now = start;
   let includeW2 = false;
-  const effects = {
-    agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
+  const effects = loopEffects({
     snapshot: async () => ({ work: includeW2 ? [(await store.workDocument(w1.id))!, (await store.workDocument(w2.id))!] : [(await store.workDocument(w1.id))!], now: iso(now) }),
-    closeSession: () => {}, dispatch: async () => {}, persist: async () => {}, rework: async () => {},
+    rework: async () => {},
     mergeWriter: reads,
-  } as unknown as DaemonEffects;
+  });
 
   const state = emptyDaemonState(fixtureConfig);
   // Cycle 1: start w1's trial; its trial-step reply is dropped after the server commits it.

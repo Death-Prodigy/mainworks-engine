@@ -5,8 +5,7 @@ import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { emptyDaemonState, daemonStateSchema, daemonStatePath } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { Work } from '../src/model.js';
@@ -53,13 +52,10 @@ async function createFixture(initialWork: Work[]) {
   let now = Date.parse(startAt);
   const wakes: { minute: number; text: string; heartbeat: boolean }[] = [];
   let state = emptyDaemonState(config);
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work, now: new Date(now).toISOString() }),
-    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }],
-    credentials: async () => ({}),
-    closeSession: () => {},
+    herdr: () => ({ agents: [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }], available: true }),
     dispatch: async () => { assert.fail('no worker profiles configured'); },
-    persist: async () => {},
     masterSession: {
       wake: async (_target, text) => {
         const minute = Math.round((now - Date.parse(startAt)) / 60_000);
@@ -67,7 +63,7 @@ async function createFixture(initialWork: Work[]) {
       },
       launch: async () => { assert.fail('master is already visible'); },
     },
-  };
+  });
   const { root } = await gitRepo({ label: 'idle-heartbeat-status' });
 
   return {

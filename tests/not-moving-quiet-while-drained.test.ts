@@ -8,8 +8,7 @@ import { patchEnv } from './helpers/env.js';
 import { deriveNotMoving } from '../src/daemon/stall-alarm.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { requestHeavyDrain, resumeHeavyDrain, slotsDirectoryVariable, waitStep } from '../src/master/verification-slots.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { isHerdrCommand } from '../src/master/herdr.js';
@@ -38,14 +37,13 @@ test('integration:not-moving-quiet-while-drained', async t => {
   const config = loopConfig({ url: 'https://example.test', credentialFile: join(root, 'token'), cliPath: '/bin/mainworks', hostId: 'host', masterAgentName: 'master', run: { masterHeartbeatMinutes: 240 }, githubAppId: undefined });
   const state = emptyDaemonState(config);
   const wakes: string[] = [];
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work, now: new Date(clock).toISOString(), workerVerifications: [{ key: 'GY-3', host: 'host', state: 'queued' }] }),
     flow: async () => ({ notMoving: deriveNotMoving(work, clock).notMoving.map(item => item.key === 'GY-1' ? { ...item, owner: 'nobody' as const } : item) }),
     registry: async () => ({ runtimes: [], accounts: [], sessions: [], roles: [{ name: 'worker', accounts: [], concurrency: cap }] }) as any,
-    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }],
-    credentials: async () => ({}), closeSession: () => {}, dispatch: async () => ({}), persist: async () => {},
+    herdr: () => ({ agents: [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }], available: true }),
     masterSession: { wake: async (_target, text) => { wakes.push(text); }, launch: async () => ({ agentName: 'master', pane: 'pM', runtime: 'codex', account: 'a', session: 's' }) },
-  };
+  });
   requestHeavyDrain(slots, 'Lead quiet window', 'lead');
   await runCycle(config, state, effects, () => clock);
   assert.deepEqual(wakes, [], 'paused trials and builder launches send no alarm past the delay');

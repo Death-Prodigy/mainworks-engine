@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { cpuCelsius, cpuPressureStep } from '../src/daemon/cpu-pressure.js';
 import { mergeWriterStep } from '../src/daemon/cycle-merge-writer.js';
 import type { Cycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { daemonStatePath, emptyDaemonState } from '../src/daemon/state.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { cycleConfig, mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
@@ -35,7 +35,7 @@ test('e2e:heat-guard-ignores-spikes — with a fixture hwmon whose core spikes b
   let clock = start;
   const now = () => clock, snapshot = { work: [], now: new Date(start).toISOString() };
   const ports = mergeWriterReadsFixture({ now, fetch: async () => 'a'.repeat(40), merge: async () => { throw new Error('nothing to merge'); }, trial: async () => { throw new Error('nothing to trial'); }, parallel: 4, cores: 24 });
-  const effects = { cpuPressure: async () => ({ pressure: 'some avg10=20.00 avg60=20.00 avg300=20.00 total=1\n', stat: null, celsius: await cpuCelsius(sensors) }), mergeWriter: ports, persist: async () => {} } as unknown as DaemonEffects;
+  const effects = loopEffects({ cpuPressure: async () => ({ pressure: 'some avg10=20.00 avg60=20.00 avg300=20.00 total=1\n', stat: null, celsius: await cpuCelsius(sensors) }), mergeWriter: ports });
 
   // A minute of cycles five seconds apart; the core spikes to 99C on the last one, as a launch does.
   for (let cycle = 0; cycle <= 12; cycle += 1) {

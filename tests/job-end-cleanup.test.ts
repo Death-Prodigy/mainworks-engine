@@ -6,8 +6,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import type { ChildRun } from '../src/child-runner.js';
 import { reclaimJobLeftovers } from '../src/daemon/disk-headroom.js';
@@ -43,11 +42,11 @@ test('unit:tests/job-end-cleanup.test.ts — the sweep closes a Mainworks pane w
     { pane_id: 'pane-foreign', agent: null, agent_status: 'unknown', cwd: worktree('GY-3-9') },
   ];
   const closed: string[] = [];
-  const effects: DaemonEffects = {
-    agents: () => agents, credentials: async () => ({}), snapshot: async () => ({ work, now: new Date(clock).toISOString() }),
+  const effects = loopEffects({
+    herdr: () => ({ agents, available: true }), snapshot: async () => ({ work, now: new Date(clock).toISOString() }),
     sessionHistory: async item => item.key === 'GY-4' ? history : item.sessions ?? [],
-    closeSession: pane => { closed.push(pane); }, dispatch: async () => {}, persist: async () => {}, dispatchTick: async () => {},
-  };
+    closeSession: pane => { closed.push(pane); }, dispatchTick: async () => {},
+  });
   await runCycle(config, state, effects, () => clock);
   assert.deepEqual(closed.sort(), ['pane-done', 'pane-ended', 'pane-history'], 'ended sessions\' panes close; the live, working and foreign panes stay');
   assert.ok(Object.values(state.actions).some(action => action.kind === 'close' && action.detail === 'Closed pane pane-ended: its session has ended'));

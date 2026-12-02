@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { emptyDaemonState, daemonStateSchema } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { flowNumbers, type FlowItem } from '../src/flow-numbers.js';
@@ -61,13 +60,9 @@ async function fixture(initialWork: Work[]) {
   const prompts: string[] = [];
   let work = initialWork;
   let now = Date.parse(at);
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work, now: new Date(now).toISOString() }),
-    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }],
-    credentials: async () => ({}),
-    closeSession: () => {},
-    dispatch: async () => {},
-    persist: async () => {},
+    herdr: () => ({ agents: [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }], available: true }),
     masterSession: {
       wake: async (target, text) => {
         assert.equal(target, 'pM');
@@ -75,7 +70,7 @@ async function fixture(initialWork: Work[]) {
       },
       launch: async () => ({ agentName: 'master', pane: 'pM', runtime: 'codex', account: 'account', session: 'registered-master' }),
     },
-  };
+  });
   let state = emptyDaemonState(config);
   return {
     directory,
