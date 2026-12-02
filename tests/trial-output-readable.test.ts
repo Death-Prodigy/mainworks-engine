@@ -11,8 +11,8 @@ import { withEnv } from './helpers/env.js';
 import { main as runCli } from '../src/cli/index.js';
 
 const repository = 'owner/project';
-const coordinator: Principal = { id: 'graphyard-master', role: 'coordinator' };
-const worker: Principal = { id: 'graphyard-builder-1', role: 'worker' };
+const coordinator: Principal = { id: 'mainworks-master', role: 'coordinator' };
+const worker: Principal = { id: 'mainworks-builder-1', role: 'worker' };
 const credentials = [coordinator, worker].map(principal => ({
   ...principal,
   token: `${principal.id}-token-${'x'.repeat(32)}`,
@@ -37,7 +37,7 @@ async function captureStdout(fn: () => Promise<unknown>): Promise<string> {
 
 function submittedWork(key: string, headSha: string, baseSha: string): Work {
   const now = new Date().toISOString();
-  const candidate = { sha: headSha, baseSha, pr: 42, branch: `graphyard/${key.toLowerCase()}-1`, author: worker.id };
+  const candidate = { sha: headSha, baseSha, pr: 42, branch: `mainworks/${key.toLowerCase()}-1`, author: worker.id };
   return workFixture({
     id: randomUUID(),
     key,
