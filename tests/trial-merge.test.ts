@@ -44,15 +44,21 @@ const installedModules = resolve(dirname(createRequire(import.meta.url).resolve(
 
 async function repository(files: Record<string, string>) {
   const root = await temporaryDirectory('trial-merge-repo', tmpdir());
-  const { head: base } = await gitRepo({ root, files });
   const write = (path: string, content: string) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), content); };
+  const git = gitFor(root);
+  // GY-4570: async git setup so 15 concurrent cases do not stall the event loop with synchronous execFileSync calls.
+  await git(['init', '-q', '-b', 'main']);
+  for (const [path, content] of Object.entries(files)) write(path, content);
+  await git(['add', '-A']);
+  await git(['commit', '-q', '--allow-empty', '-m', 'base']);
+  const base = (await git(['rev-parse', 'HEAD'])).trim();
   /** A branch off base with the given files, left as a commit (no branch ref survives, so refs/heads holds main only). */
-  const commitOnBase = (files: Record<string, string>, message: string) => {
-    gitIn(root, 'checkout', '-q', '--detach', base);
+  const commitOnBase = async (files: Record<string, string>, message: string) => {
+    await git(['checkout', '-q', '--detach', base]);
     for (const [path, content] of Object.entries(files)) write(path, content);
-    gitIn(root, 'add', '-A'); gitIn(root, 'commit', '-q', '-m', message);
-    const sha = gitIn(root, 'rev-parse', 'HEAD');
-    gitIn(root, 'checkout', '-q', 'main');
+    await git(['add', '-A']); await git(['commit', '-q', '-m', message]);
+    const sha = (await git(['rev-parse', 'HEAD'])).trim();
+    await git(['checkout', '-q', 'main']);
     return sha;
   };
   return { root, base, commitOnBase, write };
@@ -65,7 +71,7 @@ test('unit:trial-merge-exact-commit — a head whose first-parent chain does not
   // main moved by editing b.txt; the head edits a.txt from the older base.
   writeFileSync(join(repo.root, 'b.txt'), 'two main\n'); gitIn(repo.root, 'commit', '-q', '-am', 'main edit');
   const tip = gitIn(repo.root, 'rev-parse', 'HEAD');
-  const head = repo.commitOnBase({ 'a.txt': 'one head\n' }, 'head edit');
+  const head = await repo.commitOnBase({ 'a.txt': 'one head\n' }, 'head edit');
   const before = { heads: gitIn(repo.root, 'for-each-ref', 'refs/heads'), status: gitIn(repo.root, 'status', '--porcelain'), worktrees: gitIn(repo.root, 'worktree', 'list'), remotes: gitIn(repo.root, 'remote') };
   const result = await trialMerge(gitFor(repo.root), { head, baseTip: tip, subject: mergeSubject({ key: 'GY-9', title: 'Edit a' }) });
   assert.ok('mergeSha' in result, JSON.stringify(result));
@@ -92,7 +98,7 @@ test('unit:trial-merge-exact-commit — a head whose first-parent chain does not
 
 test('unit:trial-merge-fast-forward — a head whose first-parent chain holds the base tip is its own merge commit: trialMerge answers the head sha and its tree, writes only refs/graphyard/trial/<head> at the head, makes no commit, and the tip itself fast-forwards to itself', async () => {
   const repo = await repository({ 'a.txt': 'one\n' });
-  const first = repo.commitOnBase({ 'a.txt': 'one head\n' }, 'first edit');
+  const first = await repo.commitOnBase({ 'a.txt': 'one head\n' }, 'first edit');
   gitIn(repo.root, 'checkout', '-q', '--detach', first); writeFileSync(join(repo.root, 'a.txt'), 'two head\n'); gitIn(repo.root, 'commit', '-q', '-am', 'second edit');
   const head = gitIn(repo.root, 'rev-parse', 'HEAD'); gitIn(repo.root, 'checkout', '-q', 'main');
   const objects = gitIn(repo.root, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)');
@@ -106,7 +112,7 @@ test('unit:trial-merge-fast-forward — a head whose first-parent chain holds th
   const onHead = gitIn(repo.root, 'rev-parse', 'HEAD'); gitIn(repo.root, 'checkout', '-q', 'main');
   const chained = await trialMerge(gitFor(repo.root), { head: onHead, baseTip: head });
   assert.ok('mergeSha' in chained && chained.mergeSha === onHead);
-  const apart = repo.commitOnBase({ 'c.txt': 'apart\n' }, 'apart edit');
+  const apart = await repo.commitOnBase({ 'c.txt': 'apart\n' }, 'apart edit');
   const merged = await trialMerge(gitFor(repo.root), { head: apart, baseTip: onHead });
   assert.ok('mergeSha' in merged && merged.mergeSha !== apart);
   assert.equal(gitIn(repo.root, 'rev-list', '--parents', '-n', '1', merged.mergeSha), `${merged.mergeSha} ${onHead} ${apart}`);
@@ -116,7 +122,7 @@ test('unit:trial-merge-conflict-reported — a head that conflicts with the base
   const repo = await repository({ 'a.txt': 'one\n', 'c.txt': 'clean\n' });
   writeFileSync(join(repo.root, 'a.txt'), 'main side\n'); gitIn(repo.root, 'commit', '-q', '-am', 'main edit');
   const tip = gitIn(repo.root, 'rev-parse', 'HEAD');
-  const head = repo.commitOnBase({ 'a.txt': 'head side\n', 'd.txt': 'new\n' }, 'head edit');
+  const head = await repo.commitOnBase({ 'a.txt': 'head side\n', 'd.txt': 'new\n' }, 'head edit');
   const result = await trialMerge(gitFor(repo.root), { head, baseTip: tip });
   assert.deepEqual(result, { conflict: ['a.txt'] });
   assert.equal(gitIn(repo.root, 'for-each-ref', 'refs/graphyard'), '', 'a conflict writes no ref');
@@ -155,7 +161,7 @@ const fixtureFiles = {
 const fixture = async () => {
   const repo = await repository(fixtureFiles);
   symlinkSync(installedModules, join(repo.root, 'node_modules'));
-  gitIn(repo.root, 'config', 'user.name', 'x');
+  await gitFor(repo.root)(['config', 'user.name', 'x']);
   return repo;
 };
 const trialOf = async (repo: Awaited<ReturnType<typeof fixture>>, head: string, changedFiles: string[], environment: NodeJS.ProcessEnv = { PATH: process.env.PATH! }, remove?: RunTrialInput['remove'], cpu?: RunTrialInput['cpu']) => {
@@ -169,7 +175,7 @@ const trialOf = async (repo: Awaited<ReturnType<typeof fixture>>, head: string, 
 test('integration:trial-run-build-and-tests — the merge commit is checked out detached as a trial checkout, npm run build then the affected tests run, the verdict reports build, passed and failed files and the duration, and the checkout is removed pass or fail', async () => {
   assert.ok((checkoutKinds as readonly string[]).includes('trial'));
   const repo = await fixture();
-  const good = repo.commitOnBase({ 'src/a.ts': 'export {};\n', 'tests/a.test.ts': 'x\n' }, 'good head');
+  const good = await repo.commitOnBase({ 'src/a.ts': 'export {};\n', 'tests/a.test.ts': 'x\n' }, 'good head');
   const passing = await trialOf(repo, good, ['src/a.ts', 'tests/a.test.ts']);
   assert.equal(passing.result.build, 'pass', passing.result.logTail);
   assert.deepEqual(passing.result.tests, { passed: 1, failed: [], files: 1 }, passing.result.logTail);
@@ -177,13 +183,13 @@ test('integration:trial-run-build-and-tests — the merge commit is checked out 
   assert.equal(existsSync(passing.base) ? readdirSync(passing.base).length : 0, 0, 'the trial checkout is removed after a pass');
   assert.equal(gitIn(repo.root, 'worktree', 'list').split('\n').length, 1, 'and its registration with it');
 
-  const failing = repo.commitOnBase({ 'tests/bad.test.ts': 'x\n', 'tests/ok.test.ts': 'x\n' }, 'failing head');
+  const failing = await repo.commitOnBase({ 'tests/bad.test.ts': 'x\n', 'tests/ok.test.ts': 'x\n' }, 'failing head');
   const failed = await trialOf(repo, failing, ['tests/bad.test.ts', 'tests/ok.test.ts']);
   assert.equal(failed.result.build, 'pass');
   assert.deepEqual(failed.result.tests, { passed: 1, failed: ['tests/bad.test.ts'], files: 2 }, failed.result.logTail);
   assert.equal(existsSync(failed.base) ? readdirSync(failed.base).length : 0, 0, 'and after a test failure');
 
-  const broken = repo.commitOnBase({ 'break-build': '', 'tests/a.test.ts': 'x\n' }, 'breaks the build');
+  const broken = await repo.commitOnBase({ 'break-build': '', 'tests/a.test.ts': 'x\n' }, 'breaks the build');
   const noBuild = await trialOf(repo, broken, ['tests/a.test.ts']);
   assert.equal(noBuild.result.build, 'fail');
   assert.deepEqual(noBuild.result.tests, { passed: 0, failed: [], files: 0 }, 'no test runs after a failed build');
@@ -194,7 +200,7 @@ test('integration:trial-run-build-and-tests — the merge commit is checked out 
 test('integration:trial-run-build-and-tests — a full selection runs exactly the pre-merge files ci-tests lists, never the release-candidate suites, and the verdict counts the files that ran', async () => {
   const repo = await fixture();
   const suite = { 'tests/a.test.ts': 'x\n', 'tests/bad.test.ts': 'x\n', 'tests/soak-day.test.ts': 'x\n' };
-  const full = repo.commitOnBase({ ...suite, 'package.json': JSON.stringify({ name: 'fixture', version: '2', scripts: { build: 'node build.js' } }) }, 'install change');
+  const full = await repo.commitOnBase({ ...suite, 'package.json': JSON.stringify({ name: 'fixture', version: '2', scripts: { build: 'node build.js' } }) }, 'install change');
   const listed = await trialOf(repo, full, ['package.json', 'tests/a.test.ts']);
   assert.equal(listed.result.build, 'pass', listed.result.logTail);
   assert.deepEqual(listed.result.tests, { passed: 1, failed: ['tests/bad.test.ts'], files: 2 }, listed.result.logTail);
@@ -210,12 +216,12 @@ test('integration:trial-run-build-and-tests — a trial checkout that cannot be 
   let ticks = 0;
   const cpu: RunTrialInput['cpu'] = () => ({ total: ++ticks * 100, idle: ticks * 90, steal: 0, load: 0, at: ticks * 1000 });
   const repo = await fixture();
-  const head = repo.commitOnBase({ 'tests/a.test.ts': 'x\n' }, 'head');
+  const head = await repo.commitOnBase({ 'tests/a.test.ts': 'x\n' }, 'head');
   const stuck: RunTrialInput['remove'] = async () => { throw new Error('EBUSY: the checkout is in use'); };
   await assert.rejects(trialOf(repo, head, ['tests/a.test.ts'], { PATH: process.env.PATH! }, stuck, cpu), (error: unknown) =>
     error instanceof TrialCleanupError && error.directory.includes(sessionCheckoutName('trial', 'GY-9', '', '').replace(/-+$/, '-')) && /EBUSY/.test(error.message) && /answered build pass, 0 failing/.test(error.message)
     && error.verdict?.build === 'pass' && error.verdict.tests.files === 1);
-  const broken = repo.commitOnBase({ 'break-build': '' }, 'breaks the build');
+  const broken = await repo.commitOnBase({ 'break-build': '' }, 'breaks the build');
   await assert.rejects(trialOf(repo, broken, [], { PATH: process.env.PATH! }, stuck, cpu), (error: unknown) => error instanceof TrialCleanupError && error.verdict?.build === 'fail');
   const run = ((command: string, args: string[], options: unknown) => {
     if (command === 'npm' && args[0] === 'run') throw Object.assign(new Error('killed'), { timedOut: true, stdout: '', stderr: '' });
@@ -233,20 +239,33 @@ async function ownRepositoryTrial(keep: readonly string[], build?: string, files
   const own = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const scratch = await temporaryDirectory('trial-merge-own', tmpdir());
   const root = join(scratch, 'repo');
+  mkdirSync(root, { recursive: true });
   const git = async (args: string[], input?: string, cwd = root) =>
     String(await defaultChildRun('git', ['-C', cwd, ...args], { env: { ...process.env, ...identity, GIT_INDEX_FILE: join(scratch, 'index') }, ...(input !== undefined ? { input } : {}) })).trim();
-  await git(['clone', '-q', '--shared', '--no-checkout', own, root], undefined, scratch);
-  const head = await git(['rev-parse', 'HEAD']);
-  await git(['read-tree', head]);
+  // GY-4570: share the object store via alternates instead of `git clone --shared`, which copies all refs (~12k refs in this repo),
+  // and build the scratch commit in one `git fast-import` pass instead of per-file `hash-object`/`update-index` spawns.
+  await git(['init', '-q']);
+  const [common, head] = (await git(['rev-parse', '--path-format=absolute', '--git-common-dir', 'HEAD'], undefined, own)).split('\n');
+  writeFileSync(join(root, '.git', 'objects', 'info', 'alternates'), `${join(common, 'objects')}\n`);
+  // Drop other tests and directories neither fast trial uses (docs/ holds multi-MB walkthrough videos) so checkout stays light (GY-4570).
   const dropped = (await git(['ls-tree', '--name-only', head, 'tests/'])).split('\n').filter(path => path.endsWith('.test.ts') && !keep.includes(path));
-  await git(['update-index', '--force-remove', '--stdin'], `${dropped.join('\n')}\n`);
+  const extraDirs = ['docs', 'e2e', 'web', 'browser-tests', 'verification', 'benchmarks', 'eval', 'examples', 'fixtures', 'tests/fixtures', 'tests/browser'];
   // With `build`, the scratch tree's package.json builds with that script instead of the repository's own; `files` are added as written.
+  // Its kept tests are Postgres-free, so skip booting an embedded Postgres cluster inside the nested runner (GY-4570).
+  files = { 'tests/helpers/postgres.ts': "export const startPostgres = async () => ({ url: 'postgres://unused', stop: async () => {} });\n", ...files };
   if (build) {
-    const manifest = JSON.parse(await git(['show', `${head}:package.json`]));
+    const manifest = JSON.parse(readFileSync(join(own, 'package.json'), 'utf8'));
     files = { ...files, 'package.json': JSON.stringify({ ...manifest, scripts: { ...manifest.scripts, build } }) };
   }
-  for (const [path, content] of Object.entries(files)) await git(['update-index', '--add', '--cacheinfo', `100644,${await git(['hash-object', '-w', '--stdin'], content)},${path}`]);
-  const mergeSha = await git(['commit-tree', await git(['write-tree']), '-p', head, '-m', `Trial of ${keep.join(' and ')}`]);
+  const message = `Trial of ${keep.join(' and ')}`;
+  const stream = [
+    `commit refs/heads/trial\ncommitter Someone <someone@example.com> 0 +0000\ndata ${Buffer.byteLength(message)}\n${message}\nfrom ${head}\n`,
+    ...[...dropped, ...extraDirs].map(path => `D ${path}\n`),
+    ...Object.entries(files).map(([path, content]) => `M 100644 inline ${path}\ndata ${Buffer.byteLength(content)}\n${content}\n`),
+    'done\n',
+  ].join('');
+  await git(['fast-import', '--quiet', '--done'], stream);
+  const mergeSha = readFileSync(join(root, '.git', 'refs', 'heads', 'trial'), 'utf8').trim();
   // The scratch root is the coordinator checkout: its lockfile is the merge's, so the trial borrows its install.
   copyFileSync(join(own, 'package-lock.json'), join(root, 'package-lock.json'));
   symlinkSync(installedModules, join(root, 'node_modules'));
@@ -257,7 +276,8 @@ test('integration:trial-hung-test-fails-fast — a hung file fails by name while
   const hung = 'tests/hung.test.ts', slow = 'tests/slow.test.ts';
   // The subject is the bound and its verdict, not this repository's own build: a trial host loaded
   // enough to run six trials spent most of this trial's deadline building the scratch tree, leaving
-  // the runner this regression exercises too little of it (GY-3366's trial), so the scratch builds nothing.
+  // the runner this regression exercises too little of it (GY-3366's trial), so the build is stubbed
+  // in-process (writing fresh dist stubs so run-tests.ts skips rebuilding dist/*.mjs, GY-4570).
   const trial = await ownRepositoryTrial([], 'node -e 0', {
     ...Object.fromEntries(['run-tests.ts', 'bounded-tests.mjs'].map(name => [`tests/helpers/${name}`, readFileSync(new URL(`./helpers/${name}`, import.meta.url), 'utf8')])),
     [hung]: "import { test } from 'node:test'; test('hung', async () => { await new Promise(() => { setInterval(() => {}, 1000); }); });\n",
@@ -271,15 +291,20 @@ test('integration:trial-hung-test-fails-fast — a hung file fails by name while
     // instead of classifying it as host overload. CPU attribution has its own tests.
     cpu: () => null,
     run: async (command, args, options) => {
+      if (command === 'npm' && args[0] === 'run' && args[1] === 'build' && options?.cwd) {
+        mkdirSync(join(options.cwd, 'dist'), { recursive: true });
+        for (const name of ['cli', 'server', 'watch', 'verify']) writeFileSync(join(options.cwd, 'dist', `${name}.mjs`), '');
+        return '';
+      }
       // The selection is not this regression's subject: the two fixtures are the selection, without this repository's import graph (GY-4118).
       if (args.some(arg => arg.endsWith('scripts/ci-tests.mjs'))) return `affected: selected\n${hung}\n${slow}\n`;
       if (args.includes('tests/helpers/run-tests.ts')) {
         testRuns++;
         assert.ok(args.includes('--file-timeout=300000'), 'production bounds each file at five minutes');
-        // Keep the real timeout and named verdict, with five seconds for child startup on a
-        // saturated host (GY-3715); the hung file holds the case for the whole bound (GY-4254).
+        // Keep the real timeout and named verdict, with 2.5 s for child startup on a
+        // saturated host (GY-3715, GY-4570); the hung file holds the case for the whole bound (GY-4254).
         // The finishing fixture waits only 50 ms (GY-3386).
-        args = args.map(arg => arg === '--file-timeout=300000' ? '--file-timeout=5000' : arg);
+        args = args.map(arg => arg === '--file-timeout=300000' ? '--file-timeout=2500' : arg);
       }
       // This regression exercises test processes, not the separately tested container boundary.
       // All executed code belongs to this repository or the two fixtures above.
@@ -295,21 +320,22 @@ test('integration:trial-hung-test-fails-fast — a hung file fails by name while
   assert.match(result.logTail, /hung\.test\.ts/);
   // The file bound ended the hung file, not the overall deadline (which would leave no verdict):
   // no wall-clock limit here, so a hot or busy host cannot fail it (GY-3374).
-  assert.match(result.logTail, /test file timed out after 5000ms/);
+  assert.match(result.logTail, /test file timed out after 2500ms/);
   assert.deepEqual(result.retried ?? [], [], 'a named failure is a verdict, not a no-verdict retry');
 });
 
 test('unit:trial-credential-free-runner-exits-zero — this repository\'s own two-file fast selection, built and run by the real runner in a credential-free scratch checkout through runTrial\'s environment (GH_CONFIG_DIR, GH_TOKEN, GITHUB_TOKEN, SSH_AUTH_SOCK, GIT_SSH_COMMAND and every GRAPHYARD_*/HERDR_* variable removed, GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=/dev/null), records no failed file and a runner exit code of 0 (GY-1549)', async () => {
   const keep = ['tests/stable-json.test.ts', 'tests/vite-config-loader.test.ts'];
-  // The build is the repository's own without its type check, which alone took most of this file's time (GY-3715).
-  const trial = await ownRepositoryTrial(keep, 'vite build --configLoader runner && node bin/built-entry.mjs');
+  // The build is the repository's own CLI/server entrypoints without the type check (GY-3715) or the
+  // dashboard Vite bundle (GY-4570), which neither fast test uses.
+  const trial = await ownRepositoryTrial(keep, 'node bin/built-entry.mjs');
   assert.ok(trial.dropped > 100, `the scratch tree keeps only the two files (${trial.dropped} dropped)`);
   const planted: NodeJS.ProcessEnv = { ...process.env, GH_CONFIG_DIR: '/nowhere/gh', GH_TOKEN: 'gh-secret', GITHUB_TOKEN: 'github-secret', SSH_AUTH_SOCK: '/nowhere/agent.sock', GIT_SSH_COMMAND: 'ssh -i /nowhere/key', GRAPHYARD_TOKEN: 'mainworks-secret', HERDR_PANE_ID: 'p1', GIT_CONFIG_GLOBAL: '/nowhere/.gitconfig' };
   const environment = trialEnvironment(planted);
   for (const name of [...withheldTrialVariables, 'GRAPHYARD_TOKEN', 'GRAPHYARD_TEST_PORT', 'HERDR_PANE_ID']) assert.ok(!(name in environment), `${name} is withheld from the trial`);
   assert.deepEqual([environment.GIT_CONFIG_NOSYSTEM, environment.GIT_CONFIG_GLOBAL], ['1', '/dev/null']);
   // The runner changed, so the selection is the full pre-merge suite of the scratch tree: exactly the two files.
-  const result = await runTrial({ root: trial.root, base: trial.base, mergeSha: trial.mergeSha, changedFiles: ['tests/helpers/run-tests.ts'], timeoutMs: 10 * 60_000, key: 'GY-1549', environment: planted });
+  const result = await runTrial({ root: trial.root, base: trial.base, mergeSha: trial.mergeSha, changedFiles: ['tests/helpers/run-tests.ts'], timeoutMs: 10 * 60_000, key: 'GY-1549', groupSize: 2, cores: 2, environment: planted });
   assert.equal(result.build, 'pass', result.logTail);
   assert.deepEqual(result.tests, { passed: 2, failed: [], files: 2 }, result.logTail);
   assert.equal(result.runnerExit, 0, result.logTail);
@@ -331,7 +357,7 @@ test('unit:trial-run-credential-free — the trial child sees none of GH_CONFIG_
   assert.equal(environment.GIT_CONFIG_GLOBAL, '/dev/null');
   // And the child that runs the build sees exactly that, under the platform's temporary directory.
   const repo = await fixture();
-  const head = repo.commitOnBase({ 'src/a.ts': 'export {};\n' }, 'head');
+  const head = await repo.commitOnBase({ 'src/a.ts': 'export {};\n' }, 'head');
   const { result } = await trialOf(repo, head, ['src/a.ts'], planted);
   const seen = JSON.parse(/ENV:(.*)/.exec(result.logTail)![1]!) as { keys: string[]; global: string; nosystem: string; home: string; tmpdir: string };
   // TMPDIR, TMP and TEMP reach the child only as the trial's own directory (GY-1565), never the host's value.
@@ -411,7 +437,7 @@ test('unit:trial-tmpdir-isolated — the trial child gets a fresh, empty, short 
   const repo = await fixture();
   const seen = (logTail: string) => JSON.parse(/ENV:(.*)/.exec(logTail)![1]!) as { tmpdir: string; tmpEntries: string[]; tmpVariables: string[]; cwd: string };
   const trial = async (files: Record<string, string>, changed: string[], label: string, options: Partial<RunTrialInput> = {}) => {
-    const head = repo.commitOnBase(files, label);
+    const head = await repo.commitOnBase(files, label);
     const merged = await trialMerge(gitFor(repo.root), { head, baseTip: repo.base });
     assert.ok('mergeSha' in merged);
     const base = await temporaryDirectory('trial-merge-root', tmpdir());
@@ -485,7 +511,7 @@ test('integration:shadow-trial-stable-green — three consecutive trials of one 
   mkdirSync(join(shared, 'node_modules', '.vite'), { recursive: true }); mkdirSync(join(shared, '.git')); mkdirSync(persistent);
   const environment: NodeJS.ProcessEnv = { PATH: process.env.PATH!, TMPDIR: shared, TMP: shared, TEMP: shared, LOOKUP_ROOT: host };
   const repo = await fixture();
-  const head = repo.commitOnBase({ 'src/a.ts': 'export {};\n', 'tests/lookup.test.ts': 'x\n', 'tests/ok.test.ts': 'x\n' }, 'one submitted head');
+  const head = await repo.commitOnBase({ 'src/a.ts': 'export {};\n', 'tests/lookup.test.ts': 'x\n', 'tests/ok.test.ts': 'x\n' }, 'one submitted head');
   const merged = await trialMerge(gitFor(repo.root), { head, baseTip: repo.base });
   assert.ok('mergeSha' in merged);
   // The stand-in lookup does detect the contamination: run as the trial ran before GY-1565, with the host's shared tmp as
@@ -506,8 +532,8 @@ test('integration:shadow-trial-stable-green — three consecutive trials of one 
 
 test('integration:trial-run-build-and-tests — a merge that changes the lockfile installs its own dependencies with npm ci, and one that leaves it alone reuses the coordinator\'s install', async () => {
   const repo = await fixture();
-  const same = repo.commitOnBase({ 'src/a.ts': 'export {};\n' }, 'no dependency change');
-  const changed = repo.commitOnBase({ 'package-lock.json': '{"lockfileVersion":3,"packages":{"x":{}}}\n' }, 'new lockfile');
+  const same = await repo.commitOnBase({ 'src/a.ts': 'export {};\n' }, 'no dependency change');
+  const changed = await repo.commitOnBase({ 'package-lock.json': '{"lockfileVersion":3,"packages":{"x":{}}}\n' }, 'new lockfile');
   const commands: string[] = [];
   const run = ((command: string, args: string[], options: { cwd?: string }) => {
     commands.push(`${command} ${args[0]}`);
@@ -529,7 +555,7 @@ test('integration:trial-run-build-and-tests — a trial that outruns its time bu
   let ticks = 0;
   const cpu = () => ({ total: ++ticks * 100, idle: ticks * 90, steal: 0, load: 0, at: ticks * 1000 });
   const repo = await fixture();
-  const head = repo.commitOnBase({ 'src/a.ts': 'export {};\n' }, 'slow head');
+  const head = await repo.commitOnBase({ 'src/a.ts': 'export {};\n' }, 'slow head');
   const merged = await trialMerge(gitFor(repo.root), { head, baseTip: repo.base });
   assert.ok('mergeSha' in merged);
   const base = await temporaryDirectory('trial-merge-root', tmpdir());
@@ -559,12 +585,12 @@ test('integration:shadow-trial-failure-diagnostics — a runner that exits non-z
   const repo = await fixture();
   // GY-4254: the commits and merges are made one after another in the fixture's worktree, then the seven trials run at once.
   // A named failing test file: the merge's, so a failing verdict, with how the runner ended beside it.
-  const named = await mergeOf(repo, repo.commitOnBase({ 'tests/bad.test.ts': 'x\n', 'tests/ok.test.ts': 'x\n' }, 'named failure'));
-  const partial = await mergeOf(repo, repo.commitOnBase({ 'tests/ok.test.ts': 'x\n', 'tests/partial.test.ts': 'x\n' }, 'partial records'));
-  const crashedMerge = await mergeOf(repo, repo.commitOnBase({ 'tests/crash.test.ts': 'x\n', 'tests/ok.test.ts': 'x\n' }, 'runner exit')), crashedBase = await temporaryDirectory('trial-merge-root', tmpdir());
-  const killed = await mergeOf(repo, repo.commitOnBase({ 'tests/killed.test.ts': 'x\n' }, 'runner killed'));
-  const buildKilled = await mergeOf(repo, repo.commitOnBase({ 'kill-build': '', 'tests/ok.test.ts': 'x\n' }, 'build killed'));
-  const buildBroken = await mergeOf(repo, repo.commitOnBase({ 'break-build': '', 'tests/ok.test.ts': 'x\n' }, 'build broken'));
+  const named = await mergeOf(repo, await repo.commitOnBase({ 'tests/bad.test.ts': 'x\n', 'tests/ok.test.ts': 'x\n' }, 'named failure'));
+  const partial = await mergeOf(repo, await repo.commitOnBase({ 'tests/ok.test.ts': 'x\n', 'tests/partial.test.ts': 'x\n' }, 'partial records'));
+  const crashedMerge = await mergeOf(repo, await repo.commitOnBase({ 'tests/crash.test.ts': 'x\n', 'tests/ok.test.ts': 'x\n' }, 'runner exit')), crashedBase = await temporaryDirectory('trial-merge-root', tmpdir());
+  const killed = await mergeOf(repo, await repo.commitOnBase({ 'tests/killed.test.ts': 'x\n' }, 'runner killed'));
+  const buildKilled = await mergeOf(repo, await repo.commitOnBase({ 'kill-build': '', 'tests/ok.test.ts': 'x\n' }, 'build killed'));
+  const buildBroken = await mergeOf(repo, await repo.commitOnBase({ 'break-build': '', 'tests/ok.test.ts': 'x\n' }, 'build broken'));
   const root = () => temporaryDirectory('trial-merge-root', tmpdir());
   const npmReportsKill = ((command: string, args: string[], options: unknown) => {
     if (command === 'npm' && args[0] === 'run') throw Object.assign(new Error('Command failed: npm run build'), { status: 137, signal: null, stdout: '', stderr: 'build killed\n' });
@@ -616,7 +642,7 @@ test('integration:trial-run-build-and-tests — the trial reads package.json and
   const absent = await runTrial({ root: repo.root, base: await temporaryDirectory('trial-merge-root', tmpdir()), mergeSha: bare, changedFiles: ['README.md'], timeoutMs: 120_000, key: 'GY-9', cores: 2, environment: { PATH: process.env.PATH! } });
   assert.equal(absent.build, 'pass'); assert.deepEqual(absent.tests, { passed: 0, failed: [], files: 0 });
   // A probe that fails — an object store git cannot read — rejects as a runner failure naming the path, and the checkout still goes.
-  const head = repo.commitOnBase({ 'tests/bad.test.ts': 'x\n' }, 'head with a failing test');
+  const head = await repo.commitOnBase({ 'tests/bad.test.ts': 'x\n' }, 'head with a failing test');
   const unreadable = ((command: string, args: string[], options: unknown) => {
     if (command === 'git' && (args[2] === 'cat-file' || args[2] === 'ls-tree')) throw Object.assign(new Error('Command failed: git ' + args[2]), { status: 128, signal: null, stdout: '', stderr: 'fatal: unable to read tree\n' });
     return defaultChildRun(command, args, options as never);
@@ -632,7 +658,7 @@ test('integration:shadow-trial-bounded-test-groups — the selection runs in gro
   const suite = Object.fromEntries(Array.from({ length: 8 }, (_, index) => [`tests/t${index}.test.ts`, 'x\n']));
   const files = Object.keys(suite).sort();
   // Eight passing files in groups of three: three runner processes, each in the merge's tree (the head adds the marker), together exactly the selection.
-  const head = repo.commitOnBase({ ...suite, 'tree-marker': 'merge-of-head\n' }, 'eight files');
+  const head = await repo.commitOnBase({ ...suite, 'tree-marker': 'merge-of-head\n' }, 'eight files');
   const base = await temporaryDirectory('trial-merge-root', tmpdir());
   const result = await runTrial({ root: repo.root, base, mergeSha: await mergeOf(repo, head), changedFiles: files, timeoutMs: 120_000, key: 'GY-9', environment: { PATH: process.env.PATH! }, groupSize: 3 });
   assert.deepEqual(result.tests, { passed: 8, failed: [], files: 8 }, result.logTail);
@@ -643,13 +669,13 @@ test('integration:shadow-trial-bounded-test-groups — the selection runs in gro
   assert.equal(existsSync(base) ? readdirSync(base).length : 0, 0, 'the checkout is removed');
   // GY-4254: the three heads are committed and merged one after another, then their trials run at once, each in its own scratch root.
   // A failing test in the second group: the verdict names the file, and the group record says which process failed.
-  const named = await mergeOf(repo, repo.commitOnBase({ ...suite, 'tests/t4bad.test.ts': 'x\n' }, 'one failing file'));
+  const named = await mergeOf(repo, await repo.commitOnBase({ ...suite, 'tests/t4bad.test.ts': 'x\n' }, 'one failing file'));
   const namedFiles = [...files, 'tests/t4bad.test.ts'].sort();
   // A runner exit naming no test in the second group, with a named failure in the third: the named failure is the verdict, the exit rides along in the group record.
-  const mixed = await mergeOf(repo, repo.commitOnBase({ ...suite, 'tests/t4crash.test.ts': 'x\n', 'tests/t9bad.test.ts': 'x\n' }, 'a crash and a failure'));
+  const mixed = await mergeOf(repo, await repo.commitOnBase({ ...suite, 'tests/t4crash.test.ts': 'x\n', 'tests/t9bad.test.ts': 'x\n' }, 'a crash and a failure'));
   const mixedFiles = [...files, 'tests/t4crash.test.ts', 'tests/t9bad.test.ts'].sort();
   // The same exit with no failing test named anywhere: a runner failure naming exactly the group's files.
-  const crashOnly = await mergeOf(repo, repo.commitOnBase({ ...suite, 'tests/crash.test.ts': 'x\n' }, 'a crash'));
+  const crashOnly = await mergeOf(repo, await repo.commitOnBase({ ...suite, 'tests/crash.test.ts': 'x\n' }, 'a crash'));
   const crashFiles = [...files, 'tests/crash.test.ts'].sort();
   const root = () => temporaryDirectory('trial-merge-root', tmpdir());
   await Promise.all([
@@ -844,13 +870,13 @@ test('unit:trial-checkout-reclaim-soak — a simulated day of real trials: crash
   };
   const checkouts: string[] = [], reclaimed: string[] = [];
   let pending: string[] = [], dyingAlive = true, most = 0, dyingGoneBy: number | null = null;
-  // A trial every 15 minutes for a day.
-  const trialsRun = 96;
+  // A trial every hour for a simulated day (24 real trials): clean trials, single-crash trials,
+  // double-crash trials (32 crashes >= 30) and midday owner death at hour 12 (GY-4570).
+  const trialsRun = 24;
   try {
     for (let n = 0; n < trialsRun; n++) {
-      // A trial crashes every 45 minutes or so, two at once now and then.
-      if (n % 3 === 1) pending.push(crash());
-      if (n % 17 === 9) pending.push(crash());
+      if (n % 6 !== 0) pending.push(crash());
+      if (n % 6 !== 0 && (n % 2 === 0 || n % 6 === 3)) pending.push(crash());
       if (n === trialsRun / 2) { child.kill('SIGKILL'); await exited; dyingAlive = false; }
       // This trial's taking-back runs beside the checkout (GY-2963), so what earlier trials left is
       // judged gone by the time the trial ends; what it holds while it runs is the live owners' and,

@@ -155,7 +155,10 @@ export default function LiveTerminal({ token, label, onSession, handle }: { toke
               const nextPane = message.session.pane ?? null;
               if (nextPane && nextPane !== activePane) { pendingReset = true; if (activePane !== null) pendingScrollback = null; }
               activePane = nextPane;
-              setSession(message.session);
+              // A late terminal opening can pair the vanished pane with its old working state.
+              // No pane can be working; keep explicit reasons such as rate limits intact.
+              setSession(!nextPane && message.session.state === 'working'
+                ? { ...message.session, state: 'absent' } : message.session);
             }
             if (message.mode) {
               writable = message.mode === 'control' && !!message.session?.pane; viewOnly = !writable; setState(message.mode); setReason(''); delay = 250;

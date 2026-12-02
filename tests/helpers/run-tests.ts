@@ -354,7 +354,7 @@ export async function runTests(options: RunOptions = {}): Promise<RunResult> {
       ...(options.environment?.GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER ? { GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER: options.environment.GRAPHYARD_PLAYWRIGHT_NO_WEBSERVER } : {}) };
     const environment = isolatedTestEnvironment(options.environment ?? process.env, { ...set, COMPILED_LAUNCH_TESTS: '{}' });
     // The tail suites share this graph; compile it once per run, like the CLI entries above.
-    if (resolve(cwd) === resolve(repository) && selection?.bounded && selection.args.some(arg => /(?:upgrade-keeps-old-names|managed-worktree-root|trial-overload-timeout-retrial|merge-executor(?:-push-recovery|-base-advance)?|remote-skips-local-only|workers-follow-registry|passed-trial-requeued-after-acceptance|reporter-identity|headless-reviewers)\.test\.ts$/.test(arg))) {
+    if (resolve(cwd) === resolve(repository) && selection?.bounded && selection.args.some(arg => /(?:upgrade-keeps-old-names|managed-worktree-root|trial-overload-timeout-retrial|merge-executor(?:-push-recovery|-base-advance)?|remote-skips-local-only|workers-follow-registry|passed-trial-requeued-after-acceptance|reporter-identity|headless-reviewers|helper-update-without-env)\.test\.ts$/.test(arg))) {
       const { buildLaunchTests } = await import('./compiled-launch-tests.js');
       environment.COMPILED_LAUNCH_TESTS = JSON.stringify(await buildLaunchTests(scratch));
     }
@@ -364,7 +364,7 @@ export async function runTests(options: RunOptions = {}): Promise<RunResult> {
       : null;
     const [command, commandArgs] = options.browser || !selection
       ? [process.execPath, [fileURLToPath(import.meta.resolve('@playwright/test/cli')), 'test', ...(browserWorkers ? [`--workers=${browserWorkers}`] : []), ...args]]
-      : [process.execPath, ['--import', import.meta.resolve('tsx'), ...(selection.bounded ? [fileURLToPath(new URL('./bounded-tests.mjs', import.meta.url))] : selection.ordered ? [fileURLToPath(new URL('./ordered-tests.mjs', import.meta.url))] : ['--test']),
+      : [process.execPath, [...(selection.bounded && !options.holdWhenHot ? [] : ['--import', import.meta.resolve('tsx')]), ...(selection.bounded ? [fileURLToPath(new URL('./bounded-tests.mjs', import.meta.url))] : selection.ordered ? [fileURLToPath(new URL('./ordered-tests.mjs', import.meta.url))] : ['--test']),
         // The breadth the host's memory affords (GY-1821). A caller's own flag stands; a shard's
         // order is ordered-tests.mjs's own concurrency, which stays node's default as CI has it.
         ...(selection.ordered || options.breadth === undefined || !Number.isFinite(options.breadth) || options.breadth < 1 || runnerOptions(args).rest.some(argument => argument.startsWith('--test-concurrency')) ? [] : [`--test-concurrency=${Math.floor(options.breadth)}`]),

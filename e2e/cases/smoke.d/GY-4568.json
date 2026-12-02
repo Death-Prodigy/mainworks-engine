@@ -1,0 +1,1 @@
+{ "kind": "command", "name": "helper update retains its compiled launch and removes fixture waits while preserving signed updates and refusals (GY-4568)", "run": "node --import tsx tests/helpers/run-tests.ts tests/helper-update-fixture-cost.test.ts tests/helper-update-without-env.test.ts", "timeoutSeconds": 60 }
