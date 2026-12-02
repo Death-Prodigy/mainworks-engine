@@ -14,10 +14,14 @@ import { isOpenUnheld, isReadyOrReleasedUnclaimed, starvedShare, supplyLowWater 
 
 const minuteMs = 60_000, hourMs = 60 * minuteMs;
 const plannerHoldMs = 30 * minuteMs, plannerCooldownMs = 2 * hourMs, plannerMaxBackoffMs = 24 * hourMs, deliveredWindowMs = 7 * 24 * hourMs;
-const plannerKey = 'planner', maxPlannerDrafts = 3;
+const plannerKey = 'planner', maxPlannerDrafts = 3, maxSlotPlannerDrafts = 8;
+
+/** GY-4601: asks for and keeps up to min(free builder slots + 2, 8) drafts when freeSlots is given, else 3. */
+export const plannerDraftLimit = (freeSlots?: number): number =>
+  freeSlots === undefined || !Number.isFinite(freeSlots) ? maxPlannerDrafts : Math.min(Math.max(0, Math.floor(freeSlots)) + 2, maxSlotPlannerDrafts);
 
 export interface PlannerDraft { title: string; why: string; simplest: string; goal?: string; type?: 'feature' | 'bug' | 'chore'; priority?: number }
-export interface PlannerInput { brief: string | null; openTitles: string[]; deliveredTitles?: string[]; closedDrafts?: string[]; starvedShare6h?: number | null; starvedShare24h?: number | null }
+export interface PlannerInput { brief: string | null; openTitles: string[]; deliveredTitles?: string[]; closedDrafts?: string[]; starvedShare6h?: number | null; starvedShare24h?: number | null; freeSlots?: number }
 export type PlannerOutcome = { skipped: string } | { filed: string[]; result: string };
 export type PlannerTestSelection = ReturnType<typeof testSelectionSummary>;
 export interface GrowingSourceFile { file: string; netLines: number }
@@ -124,11 +128,13 @@ export interface PlannerPromptContext {
   closedDrafts?: readonly string[];
   now?: number;
   main?: GateRecord | null;
+  freeSlots?: number;
 }
 
 /** Builds the headless planner prompt from the product brief, flow numbers, rework causes, test selection, growing source files, diagnostics failures, critical-path files, open items, recent deliveries and closed drafts. */
 export function plannerPrompt(context: PlannerPromptContext): string {
   const now = context.now ?? Date.now();
+  const limit = plannerDraftLimit(context.freeSlots);
   const { brief, testSelection: selection, trialCriticalPath: path, slowestTrialFiles: slowest } = context;
   const fromBrief = (heading: string) => section(`${heading} from the product brief:`, [brief && briefSection(brief, heading)]);
   const top5 = <T>(entries: readonly T[] | undefined, line: (entry: T) => string) => (entries ?? []).slice(0, 5).map((entry, i) => `${i + 1}. ${line(entry)}`);
@@ -139,9 +145,9 @@ export function plannerPrompt(context: PlannerPromptContext): string {
       : section('Trial critical-path test files:', ['(no trial critical-path data available)']);
   return [
     'You are a headless planner session. Ready work is low or empty while builder slots are free.',
-    'Draft at most 3 small, high-leverage work items from the product brief\'s current bets and open questions, growing source files, latest daily-diagnostics failures, 6-hour and 24-hour flow numbers, rework causes and trial critical-path test files for the Lead to sharpen and release.',
+    `Draft at most ${limit} small, high-leverage work items from the product brief's current bets and open questions, growing source files, latest daily-diagnostics failures, 6-hour and 24-hour flow numbers, rework causes and trial critical-path test files for the Lead to sharpen and release.`,
     'Draft at most one test-speed or flake item per pass; tie every other draft by name to a current bet, an open question or a growing source file.',
-    'Respond with ONLY a JSON array of 0 to 3 objects. When there is no buildable work to propose, answer [] (an empty array) instead of a placeholder draft. Each object must have:',
+    `Respond with ONLY a JSON array of 0 to ${limit} objects. When there is no buildable work to propose, answer [] (an empty array) instead of a placeholder draft. Each object must have:`,
     '- "title": short imperative title (max 200 chars)',
     '- "why": one sentence on how it helps users (max 300 chars)',
     '- "simplest": one sentence on why it is the simplest thing that works (max 300 chars)',
@@ -185,11 +191,12 @@ function parsePlannerRows(output: string): unknown[] | undefined {
   return undefined;
 }
 
-/** Parses at most three valid drafts (title, why, simplest; no criteria) from the planner session's output, dropping placeholder drafts. */
-export function parsePlannerDrafts(output: string): PlannerDraft[] {
+/** Parses at most plannerDraftLimit(freeSlots) valid drafts (title, why, simplest; no criteria) from the planner session's output, dropping placeholder drafts. */
+export function parsePlannerDrafts(output: string, options?: { freeSlots?: number }): PlannerDraft[] {
+  const limit = plannerDraftLimit(options?.freeSlots);
   const drafts: PlannerDraft[] = [];
   for (const row of parsePlannerRows(output) ?? []) {
-    if (drafts.length >= maxPlannerDrafts) break;
+    if (drafts.length >= limit) break;
     const entry = (row && typeof row === 'object' ? row : {}) as Record<string, unknown>;
     const [title, why, simplest, goal] = [cleanText(entry.title, 200), cleanText(entry.why, 300), cleanText(entry.simplest, 300), cleanText(entry.goal, 120)];
     if (!title || !why || !simplest || placeholderDraftPattern.test(title) || placeholderDraftPattern.test(why)) continue;
@@ -255,6 +262,7 @@ export function plannerStep(
     closedDrafts: recentlyClosedDrafts(work, clock),
     starvedShare6h: starvedShare(state.supplyHistory, 6, clock),
     starvedShare24h: starvedShare(state.supplyHistory, 24, clock),
+    freeSlots: Math.max(0, freeSlots),
   };
   state.planner = { at, filedAt: priorFiledAt, result: 'Running', failures: priorFailures, nextAt: prior?.nextAt ?? null };
 
