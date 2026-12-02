@@ -8,8 +8,7 @@ import { git, gitRepo } from './helpers/git-repo.js';
 import { until } from './helpers/until.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { directoryBytes } from '../src/daemon/leftovers.js';
 
 // GY-3334: the loop's leftovers sweep removes the install's CLI release copies nothing uses, through
@@ -57,13 +56,13 @@ test('e2e:cli-release-cleanup — of six release copies the served, the previous
 
     let clock = Date.parse('2030-04-01T23:50:00Z');
     const lines: string[] = [];
-    const effects: DaemonEffects = {
+    const effects = loopEffects({
       snapshot: async () => ({ work: [], now: new Date(clock).toISOString() }),
-      agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, persist: async () => {}, dispatchTick: async () => {},
+           dispatchTick: async () => {},
       recordSession: async () => {}, removeWorktree: async () => true,
       sweepCliReleases: () => sweepCliReleases(join(root, 'install-a'), run),
       leftoverDisk: async () => ({ trialRuns: null, worktrees: null, trialCheckouts: null, trialImages: null, buildCache: null }),
-    };
+    });
     const state = emptyDaemonState(config);
     await runCycle(config, state, effects, Date.now, undefined, line => lines.push(line));
 

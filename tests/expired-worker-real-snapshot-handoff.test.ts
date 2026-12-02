@@ -7,10 +7,10 @@ import { dirname, join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
 import { Engine } from '../src/engine.js';
 import { Store } from '../src/store.js';
-import { daemonEffects, type DaemonEffects } from '../src/daemon/effects.js';
+import { daemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { workerPrompt } from '../src/master/dispatch.js';
 import type { Principal, Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -102,7 +102,7 @@ test('integration:expired-worker-real-snapshot-handoff — a supervisor-ended un
     return result.body ?? undefined;
   };
   const real = daemonEffects(install, config, { snapshot, mutate });
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     ...real,
     agents: () => [], herdr: () => ({ agents: [], available: true }),
     credentials: async () => ({ builder: { available: true, reason: null } }),
@@ -114,7 +114,7 @@ test('integration:expired-worker-real-snapshot-handoff — a supervisor-ended un
     },
     dispatchTick: async () => {}, sweepCheckouts: async () => {}, masterSession: undefined, mergeWriter: null,
     cpuPressure: async () => null, diskVolumes: undefined,
-  };
+  });
   const state: DaemonState = emptyDaemonState(config);
 
   // The bound passes; the control plane's own reconciliation tick — not the loop, not a mock —

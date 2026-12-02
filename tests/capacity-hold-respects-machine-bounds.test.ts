@@ -7,8 +7,7 @@ import { Store } from '../src/store.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { profileHealth } from '../src/daemon/sessions.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { observedExhaustions, recordObservedExhaustion, selectAccount } from '../src/master/environments.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import type { Principal, Work } from '../src/model.js';
@@ -107,7 +106,7 @@ test('unit:capacity-hold-respects-machine-bounds — a held account is not re-se
   const herdr = { agents: [] as HerdrAgent[] };
   const state: DaemonState = emptyDaemonState(config);
   const dispatches: string[] = [];
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     agents: () => herdr.agents,
     herdr: () => ({ agents: herdr.agents, available: true }),
     credentials: async () => ({ builder: { available: true, reason: null, accounts: [
@@ -118,7 +117,6 @@ test('unit:capacity-hold-respects-machine-bounds — a held account is not re-se
       const snapshot = await ok(coordinator, 'GET', 'work-snapshot');
       return { work: snapshot.work as Work[], now: snapshot.now };
     },
-    closeSession: () => {},
     dispatch: async (work, chosen) => {
       const pick = await selectAccount(config, 'worker', chosen, { quota: false, now: () => now, cacheMs: 0, work: work.key });
       assert.notEqual(pick.account?.name, 'env-a', 'redispatch never launches on the held account');
@@ -129,8 +127,7 @@ test('unit:capacity-hold-respects-machine-bounds — a held account is not re-se
         epoch: next.epoch, host: 'loop-host', path: `/tmp/bounds/${next.id}`, branch: `graphyard/${next.key.toLowerCase()}-${next.epoch}`,
       });
     },
-    persist: async () => {},
-  };
+  });
   const health = profileHealth(config.workers, { builder: { available: true, reason: null } }, herdr.agents, state, now, [after]);
   assert.equal(health[0].busy, false, 'no live run holds the profile: the bound is free for redispatch');
   await runCycle(config, state, effects, () => now);

@@ -5,10 +5,9 @@ import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { gateFiledItem } from '../src/daemon/control-plane.js';
 import type { MasterConfig, WorkerProfile } from '../src/master/profiles.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import type { Principal, Work } from '../src/model.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
@@ -70,7 +69,7 @@ test('integration:flaky-item-plans-its-file — loop-filed flaky/known-red test 
   const herdr = { agents: [{ name: 'agent-p0', pane_id: `pane-${other.key}`, agent: 'claude', agent_status: 'working' }] as HerdrAgent[] };
   const config = masterConfig();
   const claims: string[] = [];
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     agents: () => herdr.agents,
     herdr: () => ({ agents: herdr.agents, available: true }),
     credentials: async () => Object.fromEntries(config.workers.map(entry => [entry.name, { available: true, reason: null }])),
@@ -78,15 +77,13 @@ test('integration:flaky-item-plans-its-file — loop-filed flaky/known-red test 
       const snapshot = await ok(token(coordinator.id), 'GET', 'work-snapshot', undefined, { [coordinationViewHeader]: 'coordination' });
       return { work: snapshot.work as Work[], now: snapshot.now };
     },
-    closeSession: () => {},
     dispatch: async (item, chosen) => {
       const claimed = await ok(token(chosen.principal), 'POST', `work/${item.id}/claim`, {}) as Work;
       herdr.agents = [...herdr.agents, { name: chosen.agentName, pane_id: `pane-${item.key}`, agent: 'claude', agent_status: 'working' }];
       claims.push(item.key);
       return { pane: `pane-${item.key}`, epoch: claimed.epoch };
     },
-    persist: async () => {},
-  };
+  });
   const state: DaemonState = emptyDaemonState(config);
 
   // While `other` (planning testFile) is in build, neither flaky nor knownRed is launched.
