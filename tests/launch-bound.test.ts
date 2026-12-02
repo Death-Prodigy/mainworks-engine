@@ -6,7 +6,7 @@ import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import type { SessionHandleInput } from '../src/model/sessions.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
-import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { boundedLaunch, launchBoundMs, LaunchBoundError } from '../src/master/launch-bound.js';
 import { planeWideFailure } from '../src/model/refusal.js';
 import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
@@ -55,18 +55,14 @@ test('unit:launch-bound — GY-1373: one reviewer launch on a dead runtime fails
     reviewers: [{ name: 'claude-reviewer', agentName: 'review-claude-1', kind: 'claude', concurrency: 2 }], producers: [] });
   const dead = requested('GY-1363', sha40('a1')), live = requested('GY-1364', sha40('a2'));
   const launched: string[] = [], records: SessionHandleInput[] = [];
-  const effects: DispatchEffects = {
+  const effects = dispatchEffectsFixture({
     snapshot: async () => ({ work: [dead, live], now: at }),
-    agents: () => [],
     credentials: async () => ({}),
-    reconcileReviews: async () => ({ reviews: [] }),
-    reconcileProducers: async () => ({ producers: [] }),
     // The claude runtime takes GY-1363's session and never reports it again.
     launchReview: async item => { if (item.key === 'GY-1363') return new Promise(() => {}); launched.push(item.key); },
     launchProducer: async () => {},
     recordSession: async (_item, handle) => { records.push(handle); },
-    persist: async () => {},
-  };
+  });
   const cursor = emptyDispatchCursor(settings);
   const started = Date.now();
   const tick = await runDispatchTick(settings, cursor, effects, () => clock, undefined, 150);

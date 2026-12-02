@@ -13,6 +13,7 @@ import { lostRun, producerIdleGraceMs, readProducerLedger, reconcileProducers, s
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
 
@@ -52,16 +53,12 @@ function masterConfig(credentialFile: string): MasterConfig {
   return loopConfig({ credentialFile, cliPath: launcher, autoMerge: true, producers: [{ name: 'producer-a', principal: 'proof-runner', agentName: 'produce-a', kind: 'claude', credentialFile: join(credentialFile, '..', 'producer-a.token') }] });
 }
 function dispatchEffects(items: () => Work[], log: string[], producers: any[]): DispatchEffects {
-  return {
+  return dispatchEffectsFixture({
     snapshot: async () => ({ work: items(), now: new Date(clock).toISOString() }),
-    agents: () => [],
-    credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
-    reconcileReviews: async () => ({ reviews: [] }),
     reconcileProducers: async () => ({ producers }),
     launchReview: async () => {},
     launchProducer: async (item, request, profile) => { log.push(`producer:${item.key}:${request.group}:${profile.name}`); producers.push({ requestId: request.id, state: 'pending', requestedAt: iso(0), profile: profile.name }); },
-    persist: async () => {},
-  };
+  });
 }
 /** A pending headless producer record for the unit request, as the launcher writes it. */
 function headlessRecord(requestId: string, attempt: number, extra: Partial<ProducerRecord> = {}): ProducerRecord {

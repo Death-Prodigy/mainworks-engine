@@ -16,6 +16,7 @@ import { readReviewLedger, reconcileReviews, updateReviewLedger } from '../src/r
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { endRegistrySessionById, orphanedRegistrySessions, registryDocument } from '../src/master/registry-slot.js';
 import { daemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
@@ -65,19 +66,16 @@ function memoryRegistry(host: string, home: string, concurrency = 4) {
 
 /** One dispatch tick over the fixture, with the registry and its ends wired to the memory registry. */
 function tickEffects(host: Awaited<ReturnType<typeof fleet>>, config: MasterConfig, registry: ReturnType<typeof memoryRegistry>, items: () => Work[], minutes: number, from: number): DispatchEffects {
-  const effects: DispatchEffects = {
+  return dispatchEffectsFixture({
     snapshot: async () => ({ work: items(), now: new Date(from + minutes * 60_000).toISOString() }),
     agents: () => [...host.agents],
     credentials: async () => ({}),
     reconcileReviews: (work, herdr) => reconcileReviews(host.root, config, { run: host.run, work, agents: herdr }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: (work, request, profile, herdr, observedAt) => launchReview(host.root, work, profile.name, herdr, observedAt, { run: host.run, registerLaunch: host.registerLaunch, requestId: request.id, probe: { registry: registry.client, quota: false, cacheMs: 0 } }),
     launchProducer: async () => { throw new Error('no producer is launched here'); },
     registry: async () => registry.client.document(),
     endRegistrySession: (session, reason) => endRegistrySessionById(config, session.id, reason, registry.client),
-    persist: async () => {},
-  };
-  return effects;
+  });
 }
 
 test('unit:reconcile-closes-orphaned-registry-sessions — a registry session a restarted loop no longer tracks is ended on the second consecutive miss, with the missing pane named', async () => {
@@ -437,18 +435,15 @@ test('unit:review-session-released-after-merge — a closed review record with n
   // One dispatch tick, the done items absent from its snapshot, ends both sessions.
   const ended: Record<string, string> = {};
   const config = loopConfig({ credentialFile: '/nonexistent/token', cliPath: '/nonexistent/graphyard', hostId: host });
-  const effects = {
+  const effects = dispatchEffectsFixture({
     snapshot: async () => ({ work: [], now: new Date(at).toISOString() }),
-    agents: () => [],
     credentials: async () => ({}),
     reconcileReviews: async () => ({ reviews: records }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: async () => { throw new Error('nothing is launched here'); },
     launchProducer: async () => { throw new Error('nothing is launched here'); },
     registry: async () => structuredClone(registry),
     endRegistrySession: async (orphan: { id: string }, reason: string) => { ended[orphan.id] = reason; },
-    persist: async () => {},
-  } as unknown as DispatchEffects;
+  } as unknown as Partial<DispatchEffects>);
   const tick = await runDispatchTick(config, emptyDispatchCursor(config), effects);
   assert.deepEqual(tick.registryClosed, [
     { work: 'GY-3090', id: '36ec50d6', role: 'reviewer', pane: null },

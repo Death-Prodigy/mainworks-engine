@@ -22,7 +22,7 @@ import { readReviewLedger, reconcileReviews, saveReviewerProfile } from '../src/
 import { launchProducer, reconcileProducers } from '../src/producer.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
-import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -132,17 +132,15 @@ async function fleet(profiles: { reviewers: Record<string, unknown>[]; producers
    */
   const clock = () => Date.now() + launchGraceMs + 1_000;
   /** The dispatcher wired to the real launchers, the stubbed Herdr, the registry and a live configuration. */
-  const effects = (items: () => Work[], config: () => MasterConfig): DispatchEffects => ({
+  const effects = (items: () => Work[], config: () => MasterConfig) => dispatchEffectsFixture({
     snapshot: async () => ({ work: items(), now: new Date(clock()).toISOString() }),
     registry: () => registry.client.document(),
     endRegistrySession: (session, reason) => registry.client.end(session.id, reason),
     agents: () => [...agents],
-    credentials: async list => Object.fromEntries(list.map(profile => [profile.name, { available: true, reason: null }])),
     reconcileReviews: (work, herdr) => reconcileReviews(root, config(), { run, work, agents: herdr, observe: () => null }),
     reconcileProducers: (work, herdr) => reconcileProducers(root, config(), work, herdr, { run }),
     launchReview: (work, request, profile, herdr, observedAt) => launchReview(root, work, profile.name, herdr, observedAt, { run, registerLaunch, requestId: request.id, probe: registry.probe }),
     launchProducer: (work, request, profile, herdr, observedAt) => launchProducer(root, work, request, profile, herdr, observedAt, { run }),
-    persist: async () => {},
   });
   return { root, credentialDirectory, agents, calls, seen, run, registerLaunch, registry, clock, effects };
 }

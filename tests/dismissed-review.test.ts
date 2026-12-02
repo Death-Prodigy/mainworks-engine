@@ -13,6 +13,7 @@ import { sessionRetry, sessionRetryBaseMs, sessionRetryLimit } from '../src/prod
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
 import { type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { registryFixture } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { observationFixture } from './helpers/observation-fixture.js';
@@ -60,16 +61,12 @@ async function reviewerRoot() {
 
 /** The dispatch loop with the real review ledger and a launcher that only records what it was asked for. */
 function dispatchEffects(items: () => Work[], ledger: () => any[], log: string[], now: () => string): DispatchEffects {
-  return {
+  return dispatchEffectsFixture({
     snapshot: async () => ({ work: items(), now: now() }),
-    agents: () => [],
-    credentials: async profiles => Object.fromEntries(profiles.map(profile => [profile.name, { available: true, reason: null }])),
     reconcileReviews: async () => ({ reviews: ledger() as any }),
-    reconcileProducers: async () => ({ producers: [] }),
     launchReview: async (item, request, profile) => { log.push(`review:${item.key}:${request.sha.slice(0, 4)}:${profile.name}`); },
     launchProducer: async () => {},
-    persist: async () => {},
-  };
+  });
 }
 
 test('integration:dismissed-review-relaunches — a dismissed approval is recorded unanswered with its cause, and the next head is reviewed afresh without an operator', async () => {

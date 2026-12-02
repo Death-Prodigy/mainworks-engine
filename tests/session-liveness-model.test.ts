@@ -10,6 +10,7 @@ import { endedByFact, lostAfterReports, observeSessions, observedRuntimeState, r
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { reconciledClosure } from '../web/workers-view.js';
 import { dispatchEffects, type DispatchEffects } from '../src/dispatch/effects.js';
+import { dispatchEffectsFixture } from './helpers/dispatch-fixture.js';
 import { emptyDispatchCursor } from '../src/dispatch/cursor.js';
 import { herdrSessionListing } from '../src/dispatch/session-sweep.js';
 import { runDispatchTick } from '../src/dispatch/tick.js';
@@ -57,8 +58,8 @@ function dispatcher(items: () => Promise<Work[]>, runtime: () => RuntimeSession[
   });
   // GY-3030: the tick reads its session inventory (session-inventory.ts) before Herdr alone; the test's listing is that inventory, null an unreadable one.
   const inventory = async () => { const listed = runtime(); return { available: !!listed, sessions: (listed ?? []).map(entry => ({ name: entry.name ?? null, runtime: entry.agent ?? null, state: entry.agent_status ?? null, pane: entry.pane_id ?? null, workspace: null })) }; };
-  return { ...production, inventory, agents: () => runtime() as any, credentials: async () => ({}), reconcileReviews: async () => ({ reviews: [] }), reconcileProducers: async () => ({ producers: [] }),
-    launchReview: async () => { throw new Error('no launch'); }, launchProducer: async () => { throw new Error('no launch'); }, persist: async () => {} };
+  return { ...production, ...dispatchEffectsFixture({ snapshot: production.snapshot, inventory, agents: () => runtime() as any, credentials: async () => ({}),
+    launchReview: async () => { throw new Error('no launch'); }, launchProducer: async () => { throw new Error('no launch'); } }) };
 }
 
 test('unit:session-liveness-model — the loop reports every session it sees on each dispatch tick and the control plane stores it with the observation time: a working session, an agent exited to a shell (ended), a vanished pane (lost after two consecutive reports) and a report gap', async () => {
