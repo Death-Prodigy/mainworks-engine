@@ -176,21 +176,20 @@ export async function readReviewLedger(root: string): Promise<ReviewLedger> {
 }
 const saveOnce = async (root: string, ledger: ReviewLedger) => saveLedger(await loopStateClient(root), 'reviews', ledger, retainSessionRecords(ledger.reviews));
 const refusalCode = (error: unknown) => error instanceof Refusal ? error.details?.code : undefined;
-const staleRevision = (error: unknown, attempt: number) => refusalCode(error) === 'loop-state-revision' && attempt < 9;
-export async function saveReviewLedger(root: string, ledger: ReviewLedger) {
+const errorMessage = (error: unknown, fallback?: string) => error instanceof Error ? error.message : fallback ?? String(error);
+const agentLabel = (record: Pick<ReviewRecord, 'agentName' | 'account'>) => `${record.agentName}${record.account ? ` on ${record.account}` : ''}`;
+const reviewLive = (record: Pick<ReviewRecord, 'pane' | 'agentName'>, agents?: readonly { name?: string }[] | null) =>
+  (!record.pane && !!liveRun(record.agentName)) || !!agents?.some(agent => agent.name === record.agentName);
+async function retryLedger<T>(run: () => Promise<T>, onStale?: () => Promise<void>): Promise<T> {
   for (let attempt = 1; ; attempt++) {
-    try { return await saveOnce(root, ledger); }
-    catch (error) { if (!staleRevision(error, attempt)) throw error; Object.assign(ledger, reapplyChanges(ledger, await readReviewLedger(root))); }
+    try { return await run(); }
+    catch (error) { if (refusalCode(error) !== 'loop-state-revision' || attempt >= 9) throw error; await onStale?.(); }
   }
 }
-export async function updateReviewLedger<T>(root: string, change: (ledger: ReviewLedger) => T | Promise<T>): Promise<T> {
-  for (let attempt = 1; ; attempt++) {
-    const ledger = await readReviewLedger(root);
-    const result = await change(ledger);
-    try { await saveOnce(root, ledger); return result; }
-    catch (error) { if (!staleRevision(error, attempt)) throw error; }
-  }
-}
+export const saveReviewLedger = (root: string, ledger: ReviewLedger) =>
+  retryLedger(() => saveOnce(root, ledger), async () => { Object.assign(ledger, reapplyChanges(ledger, await readReviewLedger(root))); });
+export const updateReviewLedger = <T>(root: string, change: (ledger: ReviewLedger) => T | Promise<T>) =>
+  retryLedger(async () => { const ledger = await readReviewLedger(root); const result = await change(ledger); await saveOnce(root, ledger); return result; });
 const legacyLedgerLock = (root: string) => resolve(dataDirectory(), 'review-ledger', `${createHash('sha256').update(resolve(root)).digest('hex').slice(0, 12)}.lock`);
 
 export const reviewLaunchReservationMs = 10 * 60_000;
@@ -391,49 +390,40 @@ function productWalkSection(plane: ControlPlanePrompt) {
 export function reviewPrompt(config: Pick<MasterConfig, 'repository'> & Partial<Pick<MasterConfig, 'cliPath'>>, binding: Pick<ReviewBinding, 'key' | 'pr' | 'sha' | 'baseSha' | 'policyRevision'>, checkout?: SessionCheckout, _legacy?: unknown, criteria?: ReviewCriterion[], history?: ReviewHistory, files?: readonly string[] | null, projectMemory?: ProjectMemory | null, memory?: ProjectMemory | null, verification?: { maps: readonly VerificationMap[]; paths: readonly string[] } | null, plane?: ControlPlanePrompt | null, scenarioRequirements: Work['scenarioRequirements'] = []) {
   memory ??= projectMemory;
   const cli = config.cliPath ?? launcherPath, head = plane?.head ?? binding.sha, read = reviewReadSection(cli, head);
+  const intro = `You are the independent Mainworks ${plane?.product ? 'product ' : ''}reviewer for ${config.repository}. `;
+  const standards = !plane || plane.product ? reviewStandards({ key: binding.key, criteria, scenarioRequirements }, head, plane ? undefined : files) : null;
   if (plane?.product) {
-    const standards = reviewStandards({ ...binding, criteria, scenarioRequirements }, head);
-    return `You are the independent Mainworks product reviewer for ${config.repository}. ${productVerdictChoices}Work item ${binding.key} is a user-facing feature: its head ${head} (judged against base ${plane.baseTip}, policy revision ${binding.policyRevision}) was observed by the control plane. `
-      + `Judge the feature as a product, in the whole app's context — not only whether the diff is correct. `
-      + standards.criteria + criteriaVerdictRule
-      + (plane.trialEvidence ?? `No trial evidence recorded for head ${head}. `)
-      + read + productWalkSection(plane)
-      + `Then judge: ${standards.product}${standards.ux}Request changes on any violation of this UX standard, with a screenshot of it. `
+    return `${intro}${productVerdictChoices}Work item ${binding.key} is a user-facing feature: its head ${head} (judged against base ${plane.baseTip}, policy revision ${binding.policyRevision}) was observed by the control plane. `
+      + `Judge the feature as a product, in the whole app's context — not only whether the diff is correct. ${standards!.criteria}${criteriaVerdictRule}`
+      + (plane.trialEvidence ?? `No trial evidence recorded for head ${head}. `) + read + productWalkSection(plane)
+      + `Then judge: ${standards!.product}${standards!.ux}Request changes on any violation of this UX standard, with a screenshot of it. `
       + (plane.answer ? readOnlySession + plane.answer
         : `Post exactly one verdict, only through Mainworks, with the body on standard input: node ${cli} review post --event EVENT <<'EOF' … EOF (--event APPROVE, --event REQUEST_CHANGES, --event REJECT, or --event COULD_NOT_RUN). `
           + screenshotRule('Open the body by naming the head you judged, and name each screenshot you captured', 'PATH', ': review post uploads each with your verdict. ')
           + readOnlySession + controlPlanePostNote('it', '. ')
           + `Decide and act on your own: post your verdict without asking a human or waiting on input (record a blocker as a final line starting BLOCKED:). After posting, stop; Mainworks closes this session.`);
   }
-  const memorySection = projectMemoryDigest(memory, 'reviewer', { baseSha: plane?.baseTip ?? binding.baseSha });
-  if (plane) {
-    const subject = plane.postMerge
-      ? `Review the delivered merge commit ${head} of work item ${binding.key} against its first parent ${plane.baseTip} under policy revision ${binding.policyRevision}, after its merge: the control plane merged it as a normal-risk delta and owes it this one post-merge review. `
-      : `Review head ${head} against base ${plane.baseTip} — the head's merge base with the base branch — under policy revision ${binding.policyRevision}, for work item ${binding.key}: the control plane observed it from the shared object store, and there is no pull request. The delta to judge is head versus that base: a file the base branch gained after ${plane.baseTip} is not part of this delta, so its absence from the head is not a removal. `;
-    const outcome = plane.postMerge
-      ? 'Name each finding that meets the blocking standard on its own line starting BLOCKING: as PATH:LINE — FINDING; Mainworks files one follow-up item per BLOCKING line, planned on that file, keeps every other finding in project memory, and never reopens the delivered item. Post REQUEST_CHANGES when any BLOCKING line stands and APPROVE otherwise. '
-      : '';
-    return `You are the independent Mainworks reviewer for ${config.repository}. ${codeVerdictChoices}${subject}`
+  const memorySection = projectMemoryDigest(memory, 'reviewer', { baseSha: plane?.baseTip ?? binding.baseSha }) || '';
+  const round = reviewRoundSection(head, history), post = reviewPostSection(cli, 'only when a BLOCKING finding stands');
+  const body = plane
+    ? `${codeVerdictChoices}${plane.postMerge
+        ? `Review the delivered merge commit ${head} of work item ${binding.key} against its first parent ${plane.baseTip} under policy revision ${binding.policyRevision}, after its merge: the control plane merged it as a normal-risk delta and owes it this one post-merge review. `
+        : `Review head ${head} against base ${plane.baseTip} — the head's merge base with the base branch — under policy revision ${binding.policyRevision}, for work item ${binding.key}: the control plane observed it from the shared object store, and there is no pull request. The delta to judge is head versus that base: a file the base branch gained after ${plane.baseTip} is not part of this delta, so its absence from the head is not a removal. `}`
       + `Open the review body by naming the head and the base you judged against, so the verdict itself records which commits were in scope. `
-      + reviewStandard({ key: binding.key, head, base: plane.baseTip }, criteria, files, verification, { memory: memorySection || '', round: reviewRoundSection(head, history), scenarioRequirements, changedAssertions: plane.changedAssertions })
-      + read + `Classify findings by node ${cli} guide review. ` + outcome
-      + checkoutSection(checkout, head, false) + readOnlySession
-      + (plane.answer ? reviewRecoverySection + plane.answer
-        : reviewPostSection(cli, 'only when a BLOCKING finding stands') + verdictGuardRule + controlPlanePostNote('the verdict', '; it names no pull request and runs no gh. ') + reviewAutonomySection);
-  }
-  const standards = reviewStandards({ key: binding.key, criteria, scenarioRequirements }, head, files);
-  return `You are the independent Mainworks reviewer for ${config.repository}. Review pull request #${binding.pr} at head ${head} against base ${binding.baseSha} under policy revision ${binding.policyRevision}, for work item ${binding.key}. `
-    + `Read the change with: gh pr diff ${binding.pr} --repo ${config.repository}. `
-    + (memorySection || '') + verificationMapDigest(verification?.maps, verification?.paths, 'reviewer') + reviewRoundSection(head, history)
-    + standards.criteria + criteriaVerdictRule + postDeployReviewSection(criteria) + singleCaseReviewSection(criteria)
-    + read + `Classify findings and post by node ${cli} guide review. `
-    + standards.simplicity + standards.repetition + (files?.some(file => file.startsWith('web/')) ? standards.ux : '')
-    + checkoutSection(checkout, head, true)
-    + 'Read-only: no edits, Git mutations, work claims or evidence submissions; do not run the project\'s build, tests, or servers. '
-    + reviewPostSection(cli, 'only when a BLOCKING finding stands')
-    + `Posting that review is granted to this session's role, not a permission to request: post without asking for confirmation. `
-    + `GH_CONFIG_DIR holds this launch's review binding and one-time verdict token. `
-    + reviewAutonomySection;
+      + reviewStandard({ key: binding.key, head, base: plane.baseTip }, criteria, files, verification, { memory: memorySection, round, scenarioRequirements, changedAssertions: plane.changedAssertions })
+      + `${read}Classify findings by node ${cli} guide review. `
+      + (plane.postMerge ? 'Name each finding that meets the blocking standard on its own line starting BLOCKING: as PATH:LINE — FINDING; Mainworks files one follow-up item per BLOCKING line, planned on that file, keeps every other finding in project memory, and never reopens the delivered item. Post REQUEST_CHANGES when any BLOCKING line stands and APPROVE otherwise. ' : '')
+    : `Review pull request #${binding.pr} at head ${head} against base ${binding.baseSha} under policy revision ${binding.policyRevision}, for work item ${binding.key}. Read the change with: gh pr diff ${binding.pr} --repo ${config.repository}. `
+      + memorySection + verificationMapDigest(verification?.maps, verification?.paths, 'reviewer') + round
+      + standards!.criteria + criteriaVerdictRule + postDeployReviewSection(criteria) + singleCaseReviewSection(criteria)
+      + `${read}Classify findings and post by node ${cli} guide review. `
+      + standards!.simplicity + standards!.repetition + (files?.some(file => file.startsWith('web/')) ? standards!.ux : '');
+  const closing = plane?.answer ? reviewRecoverySection + plane.answer
+    : post + (plane ? verdictGuardRule + controlPlanePostNote('the verdict', '; it names no pull request and runs no gh. ')
+      : `Posting that review is granted to this session's role, not a permission to request: post without asking for confirmation. GH_CONFIG_DIR holds this launch's review binding and one-time verdict token. `) + reviewAutonomySection;
+  return intro + body + checkoutSection(checkout, head, !plane)
+    + (plane ? readOnlySession : 'Read-only: no edits, Git mutations, work claims or evidence submissions; do not run the project\'s build, tests, or servers. ')
+    + closing;
 }
 /** Only evidence belonging to the reviewed head is presented as its trial. */
 export function productTrialEvidence(work: Work, head: string): string {
@@ -452,11 +442,9 @@ export function productTrialEvidence(work: Work, head: string): string {
 }
 /** A headless session's answer (in place of `review post`): one JSON object the launcher posts as this launch's verdict. */
 export function headlessReviewAnswer(_key: string, product = false, screenshots?: string) {
+  const shot = product ? screenshotRule(screenshots ? `Save each screenshot in ${screenshots} — open the body by naming the head you judged, then name each screenshot` : 'Open the body by naming the head you judged, and name each screenshot', screenshots ? 'NAME' : 'PATH', '. ') : '';
   return `Answer in one JSON object, the last thing you print: {"verdict": "APPROVE" or "BLOCKING"${product ? ' or "REJECT" or "COULD_NOT_RUN"' : ''}, "body": "THE REVIEW BODY", "findings": ["${product ? 'SCREEN OR FLOW' : 'PATH:LINE'} — FINDING", …]}. `
-    + `Use findings only with BLOCKING (leave findings empty for APPROVE${product ? ', REJECT or COULD_NOT_RUN' : ''}). `
-    + (product ? (screenshots
-      ? screenshotRule(`Save each screenshot in ${screenshots} — open the body by naming the head you judged, then name each screenshot`, 'NAME', '. ')
-      : screenshotRule('Open the body by naming the head you judged, and name each screenshot', 'PATH', '. ')) : '')
+    + `Use findings only with BLOCKING (leave findings empty for APPROVE${product ? ', REJECT or COULD_NOT_RUN' : ''}). ${shot}`
     + `Mainworks posts that answer as your verdict, each finding on a BLOCKING: line, so run no review post. ${verdictGuardRule}Decide and act on your own: never ask a human or wait on input.`;
 }
 export const headlessVerdictSchema = z.object({ verdict: z.enum(['APPROVE', 'BLOCKING', 'REJECT', 'COULD_NOT_RUN']), body: z.string().trim().min(1).max(60_000), findings: z.array(z.string().trim().min(1).max(2_000)).max(100).default([]) })
@@ -480,7 +468,7 @@ export async function settleHeadlessReview(root: string, context: HeadlessReview
       if (entry?.state !== 'pending' || entry.verdict) return;
       if (typeof outcome !== 'string') { if (outcome.reviewId !== null) entry.verdict = { state: verdictStateOf(outcome.event), reviewer: context.reviewer, reviewId: outcome.reviewId, submittedAt: now().toISOString() }; return; }
       await closeReviewSession(root, entry, { run: dependencies.run, now }, { state: 'failed', force: true,
-        resolution: `${lostRunReason}: the reviewer headless run (${entry.agentName}${entry.account ? ` on ${entry.account}` : ''}) stopped without a verdict on ${context.sha.slice(0, 12)} (${context.kind}: ${outcome}); it is relaunched at once on another reviewer profile`.slice(0, 900) });
+        resolution: `${lostRunReason}: the reviewer headless run (${agentLabel(entry)}) stopped without a verdict on ${context.sha.slice(0, 12)} (${context.kind}: ${outcome}); it is relaunched at once on another reviewer profile`.slice(0, 900) });
     });
   } finally {
     if (context.serve) await stopReviewServe(context.serve);
@@ -616,58 +604,49 @@ export async function launchReview(root: string, work: Work, profileName: string
   if (spec.checkImplementer && implementerIdentities(work).includes(reviewerIdentity)) throw new Error(`${reviewerIdentity} implemented ${work.key}; an identity cannot independently review its own work`);
   const verdictToken = randomBytes(32).toString('hex');
   const verdictTokenHash = createHash('sha256').update(verdictToken, 'utf8').digest('hex');
-  const id = randomUUID(), sessionDirectory = resolve(reviewerCredentialDirectory(config), 'sessions', id);
+  const id = randomUUID(), sessionDirectory = resolve(reviewerCredentialDirectory(config), 'sessions', id), requestId = dependencies.requestId;
+  const pendingRefusal = (message: string, agentName: string, extra?: Partial<ReviewSessionPending['pending']>) =>
+    ({ refusal: new ReviewSessionPending(message, work.key, { sha: binding.sha, agentName, ...extra }) });
   const reservation = await updateReviewLedger(root, async ledger => {
     const pendings = ledger.reviews.filter(record => record.state === 'pending' && record.key === work.key && recordKind(record) === kind);
     const current = pendings.find(pending => !staleReviewReason(pending, [work]));
     let replacedSession: string | undefined;
     if (current) {
-      const currentLive = agents.some(agent => agent.name === current.agentName) || (!current.pane && !!liveRun(current.agentName));
-      if (dependencies.replaceDead && !currentLive) {
+      if (dependencies.replaceDead && !reviewLive(current, agents)) {
         replacedSession = current.session;
         await closeReviewSession(root, current, { run: dependencies.run, now }, { state: 'failed', resolution: 'replaced by master review: the reviewer session was not live', force: true });
-      } else {
-        return { refusal: new ReviewSessionPending(`A reviewer session for ${work.key} is already ${current.launching ? 'being launched' : 'pending'} on ${current.sha.slice(0, 7)} (${current.agentName}${current.requestId ? `, request ${current.requestId}` : ''}); one review request is answered by one session, so no second one is launched`,
-          work.key, { sha: current.sha, agentName: current.agentName, ...(current.requestId ? { requestId: current.requestId } : {}) }) };
-      }
+      } else return pendingRefusal(`A reviewer session for ${work.key} is already ${current.launching ? 'being launched' : 'pending'} on ${current.sha.slice(0, 7)} (${current.agentName}${current.requestId ? `, request ${current.requestId}` : ''}); one review request is answered by one session, so no second one is launched`, current.agentName, { sha: current.sha, ...(current.requestId ? { requestId: current.requestId } : {}) });
     }
-    const answered = dependencies.requestId ? answeringRecord(ledger.reviews, dependencies.requestId, binding.sha, work.observation) : null;
-    if (answered) return { refusal: new ReviewSessionPending(`Reviewer session ${answered.agentName} already answered ${work.key} review request ${dependencies.requestId} on ${binding.sha.slice(0, 7)} with ${answered.verdict!.state} (review ${answered.verdict!.reviewId}); one request yields one verdict, so no second session is launched and the control plane settles the request once it observes that verdict`,
-      work.key, { sha: binding.sha, agentName: answered.agentName, requestId: dependencies.requestId!, answered: { state: answered.verdict!.state, reviewId: answered.verdict!.reviewId, at: answered.closedAt ?? answered.verdict!.submittedAt } }) };
+    const answered = requestId ? answeringRecord(ledger.reviews, requestId, binding.sha, work.observation) : null;
+    if (answered) return pendingRefusal(`Reviewer session ${answered.agentName} already answered ${work.key} review request ${requestId} on ${binding.sha.slice(0, 7)} with ${answered.verdict!.state} (review ${answered.verdict!.reviewId}); one request yields one verdict, so no second session is launched and the control plane settles the request once it observes that verdict`, answered.agentName, { requestId: requestId!, answered: { state: answered.verdict!.state, reviewId: answered.verdict!.reviewId, at: answered.closedAt ?? answered.verdict!.submittedAt } });
     for (const pending of pendings) if (pending.state === 'pending') await closeReviewSession(root, pending, { run: dependencies.run, now }, { state: 'cancelled', resolution: staleReviewReason(pending, [work])!, force: true });
-    const failedAccounts = dependencies.requestId
-      ? [...new Set(ledger.reviews.filter(entry => entry.requestId === dependencies.requestId && entry.state === 'failed' && entry.account).map(entry => entry.account!))] : [];
-    const serving = requestSessionInHerdr(ledger.reviews, agents, config.reviewers, { key: work.key, sha: binding.sha, requestId: dependencies.requestId });
-    if (serving) return { refusal: new ReviewSessionPending(`Reviewer session ${serving} is already visible in Herdr for ${work.key}${dependencies.requestId ? ` review request ${dependencies.requestId}` : ` on ${binding.sha.slice(0, 7)}`}; one review request is answered by one session`,
-      work.key, { sha: binding.sha, agentName: serving, ...(dependencies.requestId ? { requestId: dependencies.requestId } : {}) }) };
-    const attempt = dependencies.requestId ? ledger.reviews.filter(entry => entry.requestId === dependencies.requestId).length + 1 : undefined;
-    const agentName = sessionAgentName(profile, { id, requestId: dependencies.requestId, attempt });
+    const failedAccounts = requestId ? [...new Set(ledger.reviews.filter(entry => entry.requestId === requestId && entry.state === 'failed' && entry.account).map(entry => entry.account!))] : [];
+    const serving = requestSessionInHerdr(ledger.reviews, agents, config.reviewers, { key: work.key, sha: binding.sha, requestId });
+    if (serving) return pendingRefusal(`Reviewer session ${serving} is already visible in Herdr for ${work.key}${requestId ? ` review request ${requestId}` : ` on ${binding.sha.slice(0, 7)}`}; one review request is answered by one session`, serving, requestId ? { requestId } : undefined);
+    const attempt = requestId ? ledger.reviews.filter(entry => entry.requestId === requestId).length + 1 : undefined;
+    const agentName = sessionAgentName(profile, { id, requestId, attempt });
     if (agents.some(agent => agent.name === agentName)) return { refusal: new Error(`Reviewer agent ${agentName} is already visible in Herdr`) };
     if (ledger.reviews.some(entry => entry.state === 'pending' && entry.launching && entry.agentName === agentName)) return { refusal: new Error(`Reviewer agent ${agentName} is already being launched for another request`) };
     const requestedAt = now().toISOString();
     const reviewRound = reviewHistory(ledger.reviews, binding, reviewerIdentity, spec.trackEarlierRound ? earlierChangeRequest(work.observation, binding.sha) : null);
     const record: ReviewRecord = reviewRecordSchema.parse({ id, key: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, reviewRound, reviewInputs: { criteria: work.criteria, scenarioRequirements: work.scenarioRequirements },
       profile: profile.name, agentName, pane: null, sessionDirectory, requestedAt, tokenExpiresAt: new Date(Date.parse(requestedAt) + 3_600_000).toISOString(), state: 'pending', launching: true,
-      ...(dependencies.requestId ? { requestId: dependencies.requestId, attempt } : {}),
-      mode: 'control-plane', verdictTokenHash, ...spec.recordFlags });
+      ...(requestId ? { requestId, attempt } : {}), mode: 'control-plane', verdictTokenHash, ...spec.recordFlags });
     ledger.reviews.push(record);
     return { record, failedAccounts, replacedSession };
   }).catch(error => {
     if (refusalCode(error) !== 'review-reserved') throw error;
-    return { refusal: new ReviewSessionPending(`A reviewer session for ${work.key} on ${binding.sha.slice(0, 7)} is already reserved by another launch; one review request is answered by one session, so no second one is launched`, work.key, { sha: binding.sha, agentName: String((error as Refusal).details?.agentName ?? 'unknown') }) };
+    return pendingRefusal(`A reviewer session for ${work.key} on ${binding.sha.slice(0, 7)} is already reserved by another launch; one review request is answered by one session, so no second one is launched`, String((error as Refusal).details?.agentName ?? 'unknown'));
   });
   if ('refusal' in reservation) throw reservation.refusal;
   const { agentName } = reservation.record;
   const excludeAccounts = [...new Set([...(dependencies.probe?.exclude ?? []), ...reservation.failedAccounts])];
-  if (reservation.replacedSession) {
-    const end = dependencies.probe?.registry ? (id: string, reason: string) => dependencies.probe!.registry!.end(id, reason) : (id: string, reason: string) => endRegistrySessionById(config, id, reason);
-    await end(reservation.replacedSession, 'replaced by master review: the reviewer session was not live').catch(() => {});
-  }
+  if (reservation.replacedSession) await (dependencies.probe?.registry ? dependencies.probe.registry.end(reservation.replacedSession, 'replaced by master review: the reviewer session was not live') : endRegistrySessionById(config, reservation.replacedSession, 'replaced by master review: the reviewer session was not live')).catch(() => {});
   const release = () => updateReviewLedger(root, ledger => { ledger.reviews = ledger.reviews.filter(entry => entry.id !== id); }).catch(() => {});
 
   try {
     await holdRepeatedLimitAccount(config, work, now().getTime(), { registry: dependencies.probe?.registry }, 'reviewer').catch((error: unknown) => {
-      throw new Error(`${work.key}'s last reviewer sessions each ended on one account's limit notice, and the hold that keeps the next launch off it could not be placed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 500), { cause: error });
+      throw new Error(`${work.key}'s last reviewer sessions each ended on one account's limit notice, and the hold that keeps the next launch off it could not be placed: ${errorMessage(error)}`.slice(0, 500), { cause: error });
     });
     const pickAccount = (exclude?: string[]) => selectAccount(config, 'reviewer', profile, { ...dependencies.probe, ...(exclude?.length ? { exclude } : {}), work: work.key, ...(spec.group ? { group: spec.group } : {}) });
     const selected = await pickAccount(excludeAccounts).catch(error => {
@@ -681,12 +660,13 @@ export async function launchReview(root: string, work: Work, profileName: string
       await anchorSessionCheckout(root, checkout.directory, dependencies.run);
       const discard = () => removeSessionCheckout(root, dirname(checkout.directory), checkout.directory).catch(() => {});
       const cleanupSession = async () => { await rm(sessionDirectory, { recursive: true, force: true }); await discard(); };
-      const recordCouldNotRun = dependencies.recordCouldNotRun ?? recordCouldNotRunReview;
+      const couldNotRun = (reason: string, containedStep?: ContainedStepInput) =>
+        (dependencies.recordCouldNotRun ?? recordCouldNotRunReview)(config, work, { reviewer: reviewerIdentity, sha: binding.sha, baseSha: binding.baseSha, reason, ...(containedStep ? { containedStep } : {}) }).catch(() => {});
       const reportProductFailure = async (error: unknown) => {
         const failedStep = containedStepOf(error);
         if (product && failedStep) await postContainedStepFailure(config, work, { ...failedStep, step: 'review', sha: binding.sha }).catch(() => {});
       };
-      const minted = { expiresAt: new Date(now().getTime() + 3_600_000).toISOString() };
+      const tokenExpiresAt = new Date(now().getTime() + 3_600_000).toISOString();
       try { await mkdir(sessionDirectory, { recursive: true, mode: 0o700 }); } catch (error) { await discard(); throw error; }
       const changedAssertions = spec.collectChangedAssertions ? await Promise.resolve()
         .then(() => run('git', ['-C', root, 'diff', '--no-color', '--no-ext-diff', binding.baseSha, binding.sha]))
@@ -698,7 +678,7 @@ export async function launchReview(root: string, work: Work, profileName: string
           mode: 'control-plane' as const, head: binding.sha, baseTip: binding.baseSha, verdictToken,
           ...(spec.trackEarlierRound && reservation.record.reviewRound?.previousHead ? { previousHead: reservation.record.reviewRound.previousHead, ...(earlierPaths.length ? { earlierPaths } : {}) } : {}),
           ...(changedAssertions.length ? { changedAssertions } : {}) });
-        registered = await (dependencies.registerLaunch ?? registerControlPlaneLaunch(config))(work, { reviewer: reviewerIdentity, head: binding.sha, baseTip: binding.baseSha, tokenHash: verdictTokenHash, expiresAt: minted.expiresAt, ...spec.launchFlags, ...(changedAssertions.length ? { changedAssertions } : {}) });
+        registered = await (dependencies.registerLaunch ?? registerControlPlaneLaunch(config))(work, { reviewer: reviewerIdentity, head: binding.sha, baseTip: binding.baseSha, tokenHash: verdictTokenHash, expiresAt: tokenExpiresAt, ...spec.launchFlags, ...(changedAssertions.length ? { changedAssertions } : {}) });
       } catch (error) { await cleanupSession(); throw error; }
       const writable = await sessionWritable(root, config, checkout.directory);
       const prepareAccountLaunch = async (account: Parameters<typeof accountLaunch>[1]) => {
@@ -713,11 +693,13 @@ export async function launchReview(root: string, work: Work, profileName: string
         };
       };
       const patchRecord = (patch: (record: ReviewRecord) => void) => updateReviewLedger(root, ledger => { const record = ledger.reviews.find(entry => entry.id === id); if (record) patch(record); });
-      const delivery: RequestDelivery = 'request';
+      const ensureWorktree = () => !existsSync(checkout.worktree) ? run('git', ['-C', root, 'worktree', 'add', '--detach', checkout.worktree, binding.sha]) : Promise.resolve();
+      const on = { current: selected }, delivery: RequestDelivery = 'request';
+      const activeAccount = () => on.current.account?.name ?? profileAccount(profile.name);
+      const accountFields = () => ({ ...(registrySessionOf(on.current) ? { session: registrySessionOf(on.current) } : {}), ...(on.current.account?.name ? { account: on.current.account.name } : {}) });
       let answered: Promise<Awaited<ReturnType<typeof postReview>>> | null = null, transcript: string | null = null, headlessContext: HeadlessReviewContext | null = null;
       let serving: { url: string; directory: string; close: () => Promise<void> } | null = null, noApp = false;
       let remoteServe: { url: string; prefix: string[]; prepareLocal: () => Promise<{ url: string; directory: string; close: () => Promise<void> }> } | null = null;
-      const on = { current: selected };
       const abortLaunch = async (reason: string) => { await serving?.close(); await on.current.release?.(reason); await cleanupSession(); };
       let approvals: ReturnType<typeof accountLaunch>['plan']['approvals'];
       try {
@@ -725,32 +707,27 @@ export async function launchReview(root: string, work: Work, profileName: string
         approvals = prepared.plan.approvals;
         await verifySessionSandbox('reviewer', { kind: prepared.kind, args: prepared.args, environment: prepared.launchEnvironment }, checkout.directory, writable, dependencies.sandbox, true, prepared.credentialMask, dependencies.coordinatorRoot);
         const host = await (dependencies.sessionHost ?? (kind => remoteSessionHost(kind, () => liveSessionHosts(root))))(prepared.kind).catch(() => null);
-        if (host) await run('git', ['-C', root, 'worktree', 'add', '--detach', checkout.worktree, binding.sha]);
+        if (host) await ensureWorktree();
         if (product) {
           let installError: string | null = null;
           const tool = dependencies.browserTool ? dependencies.browserTool({ PATH: process.env.PATH })
             : await provisionBrowserTool().catch((error: Error) => { installError = error.message; return null; });
           const refusal = productLaunchRefusal(config, prepared.credentialMask, tool, installError);
-          if (refusal) {
-            await recordCouldNotRun(config, work, { reviewer: reviewerIdentity, sha: binding.sha, baseSha: binding.baseSha, reason: refusal }).catch(() => {});
-            throw new Error(`The product review of ${binding.key} could not run: ${refusal}`);
-          }
-          prepared.environment.PATH = [dirname(tool!), prepared.environment.PATH ?? process.env.PATH ?? ''].filter(Boolean).join(':');
-          prepared.environment.GRAPHYARD_URL = prepared.environment.MAINWORKS_URL = config.url;
-          prepared.environment.GRAPHYARD_CLI = prepared.environment.MAINWORKS_CLI = cli;
-          if (work.preview?.state !== 'running') {
-            const report = await servingReport(root, config.repository, config.baseBranch, args => Promise.resolve(run('git', ['-C', root, ...args])).then(String)).catch(() => null);
-            if (!report?.serve?.url) {
-              const declared = await headServeDeclaration(root, binding.sha, dependencies.run);
+          if (refusal) { await couldNotRun(refusal); throw new Error(`The product review of ${binding.key} could not run: ${refusal}`); }
+          Object.assign(prepared.environment, { PATH: [dirname(tool!), prepared.environment.PATH ?? process.env.PATH ?? ''].filter(Boolean).join(':'), GRAPHYARD_URL: config.url, MAINWORKS_URL: config.url, GRAPHYARD_CLI: cli, MAINWORKS_CLI: cli });
+          const report = work.preview?.state === 'running' ? null : await servingReport(root, config.repository, config.baseBranch, args => Promise.resolve(run('git', ['-C', root, ...args])).then(String)).catch(() => null);
+          if (work.preview?.state !== 'running' && !report?.serve?.url) {
+            const declared = await headServeDeclaration(root, binding.sha, dependencies.run);
+            if (!declared) noApp = true;
+            else {
               const prepareLocalServe = async () => {
-                if (!existsSync(checkout.worktree)) await run('git', ['-C', root, 'worktree', 'add', '--detach', checkout.worktree, binding.sha]);
+                await ensureWorktree();
                 const runStep = async (labelArgv: string[], command: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number) => {
                   const startedAt = Date.now();
                   try { await run(command, args, { cwd: checkout.worktree, env, timeoutMs }); }
                   catch (error) {
                     const reason = `${labelArgv.join(' ')} failed in the review checkout of ${binding.sha.slice(0, 12)}: ${failedStepTail(error, Date.now() - startedAt)}`;
-                    const containedStep: ContainedStepInput = { step: 'review', label: labelArgv.join(' '), argv: [command, ...args], cwd: checkout.worktree, env, error: reason, sha: binding.sha };
-                    await recordCouldNotRun(config, work, { reviewer: reviewerIdentity, sha: binding.sha, baseSha: binding.baseSha, reason, containedStep }).catch(() => {});
+                    await couldNotRun(reason, { step: 'review', label: labelArgv.join(' '), argv: [command, ...args], cwd: checkout.worktree, env, error: reason, sha: binding.sha });
                     throw new Error(reason);
                   }
                 };
@@ -762,14 +739,13 @@ export async function launchReview(root: string, work: Work, profileName: string
                 }
                 const build = await reviewBuildArgv(checkout.worktree);
                 if (build) await runStep(build, build[0]!, build.slice(1), buildEnv, 1_200_000);
-                return serveReviewHead({ root, id, worktree: checkout.worktree, serve: declared!, env: buildEnv, refuseTurn: dependencies.refuseServeTurn });
+                return serveReviewHead({ root, id, worktree: checkout.worktree, serve: declared, env: buildEnv, refuseTurn: dependencies.refuseServeTurn });
               };
-              if (declared && host) {
+              if (host) {
                 const port = String(await freePort()), target = new URL(declared.url);
                 target.port = port;
                 remoteServe = { url: target.origin, prefix: serveStarter(declared, target.href, port, await reviewBuildArgv(checkout.worktree)), prepareLocal: prepareLocalServe };
-              } else if (declared) serving = await prepareLocalServe();
-              else noApp = true;
+              } else serving = await prepareLocalServe();
             }
           }
         }
@@ -782,7 +758,7 @@ export async function launchReview(root: string, work: Work, profileName: string
         const request = (answer?: string) => reviewPrompt(config, binding, checkout, undefined, reservation.record.reviewInputs!.criteria, reservation.record.reviewRound, work.observation?.candidate.sha === binding.sha ? work.observation.files : null, null, memory, { maps, paths: [...new Set([work.description, ...work.criteria.map(criterion => criterion.text)].flatMap(namedPaths))] }, { head: binding.sha, baseTip: binding.baseSha, ...(postMerge ? { postMerge: { mergeSha: postMerge.mergeSha } } : {}), ...(changedAssertions.length ? { changedAssertions } : {}), ...(product ? { product: true, trialEvidence: productTrialEvidence(work, binding.sha), ...(work.preview?.state === 'running' ? { previewUrl: `${config.url}${work.preview.path}/` } : {}), ...(serving ? { servedUrl: serving.url } : remoteServe ? { servedUrl: remoteServe.url } : {}), ...(noApp ? { noApp: true } : {}) } : {}), ...(answer ? { answer } : {}) }, reservation.record.reviewInputs?.scenarioRequirements);
         const moveAccount = moveOffLoggedOutAccount(config, profile, work.key, on, dependencies.probe, next => prepareAccountLaunch(next.account));
         const diffAndAnswer = `${await reviewDiff(root, binding.baseSha, binding.sha, dependencies.run)}\n${headlessReviewAnswer(binding.key, product, headlessContext.screenshots)}`;
-        ({ settled: answered, transcript } = await startHeadlessSession({ name: agentName, work: binding.key, subject: id, kind: prepared.kind, account: on.current.account?.name ?? profileAccount(profile.name), args: prepared.args, environment: prepared.environment, directory: host ? checkout.worktree : checkout.directory,
+        ({ settled: answered, transcript } = await startHeadlessSession({ name: agentName, work: binding.key, subject: id, kind: prepared.kind, account: activeAccount(), args: prepared.args, environment: prepared.environment, directory: host ? checkout.worktree : checkout.directory,
           ...(prepared.loginHome ? { loginHome: prepared.loginHome } : {}),
           contract: prepared.contract, coordinatorRoot: dependencies.coordinatorRoot, credentialMask: prepared.credentialMask, role: prepared.role, exec: headless, moveAccount,
           ...(dependencies.headlessStartupMs !== undefined ? { startupMs: dependencies.headlessStartupMs } : {}),
@@ -792,11 +768,8 @@ export async function launchReview(root: string, work: Work, profileName: string
             await patchRecord(record => { record.serve = serving!.directory; }).catch(() => {});
             return request(diffAndAnswer);
           } } : {}) } } : {}),
-          onRun: async runInfo => {
-            headlessContext!.kind = runInfo.kind;
-            await patchRecord(record => { record.headless = runInfo; record.session = registrySessionOf(on.current); if (on.current.account?.name) record.account = on.current.account.name; });
-          },
-          holdAccount: notice => recordObservedExhaustion(config, on.current.account?.name ?? profileAccount(profile.name), { at: now().toISOString(), resetsAt: notice.resetsAt, reason: notice.reason, role: 'reviewer', profile: profile.name, work: binding.key }, now().getTime(), { registry: dependencies.probe?.registry, smoke: dependencies.probe?.smoke }),
+          onRun: async runInfo => { headlessContext!.kind = runInfo.kind; await patchRecord(record => { Object.assign(record, { headless: runInfo }, accountFields()); }); },
+          holdAccount: notice => recordObservedExhaustion(config, activeAccount(), { at: now().toISOString(), resetsAt: notice.resetsAt, reason: notice.reason, role: 'reviewer', profile: profile.name, work: binding.key }, now().getTime(), { registry: dependencies.probe?.registry, smoke: dependencies.probe?.smoke }),
           prompt: request(diffAndAnswer),
           answer: output => postHeadlessReview(root, headlessContext!, output, dependencies.run), root, route: 'review', context: headlessContext }));
       } catch (error) {
@@ -809,7 +782,7 @@ export async function launchReview(root: string, work: Work, profileName: string
         record = await updateReviewLedger(root, ledger => {
           const index = ledger.reviews.findIndex(entry => entry.id === id);
           const { launching: _launching, ...reserved } = index >= 0 ? ledger.reviews[index] : reservation.record;
-          const settled: ReviewRecord = reviewRecordSchema.parse({ ...reserved, pane: null, tokenExpiresAt: minted.expiresAt, delivery, ...(registrySessionOf(on.current) ? { session: registrySessionOf(on.current) } : {}), ...(on.current.account?.name ? { account: on.current.account.name } : {}), checkout: checkout.directory, ...(serving ? { serve: serving.directory } : {}), criteriaOnly: true, ...(registered ? { launch: registered.launch } : {}), acknowledgedAt: reserved.acknowledgedAt ?? now().toISOString() });
+          const settled: ReviewRecord = reviewRecordSchema.parse({ ...reserved, pane: null, tokenExpiresAt, delivery, ...accountFields(), checkout: checkout.directory, ...(serving ? { serve: serving.directory } : {}), criteriaOnly: true, ...(registered ? { launch: registered.launch } : {}), acknowledgedAt: reserved.acknowledgedAt ?? now().toISOString() });
           if (index >= 0) ledger.reviews[index] = settled; else ledger.reviews.push(settled);
           return settled;
         });
@@ -818,12 +791,11 @@ export async function launchReview(root: string, work: Work, profileName: string
         await abortLaunch('the review ledger could not be written');
         throw error;
       }
-      if (answered) void answered.finally(() => { void serving?.close(); return on.current.release?.(`the headless review of ${work.key} finished`); }).then(posted => settleHeadlessReview(root, headlessContext!, posted, { run: dependencies.run, now }), async failure => {
-        await reportProductFailure(failure);
-        return settleHeadlessReview(root, headlessContext!, failure instanceof Error ? failure.message : String(failure), { run: dependencies.run, now });
-      }).catch(() => {});
+      const settle = (outcome: Awaited<ReturnType<typeof postReview>> | string) => settleHeadlessReview(root, headlessContext!, outcome, { run: dependencies.run, now });
+      if (answered) void answered.finally(() => { void serving?.close(); return on.current.release?.(`the headless review of ${work.key} finished`); })
+        .then(settle, async failure => { await reportProductFailure(failure); return settle(errorMessage(failure)); }).catch(() => {});
       return { review: record.id, requestId: record.requestId ?? null, work: binding.key, pr: binding.pr, sha: binding.sha, baseSha: binding.baseSha, policyRevision: binding.policyRevision, profile: profile.name, agentName,
-        pane: record.pane, transcript, checkout: checkout.directory, reviewer: reviewerIdentity, tokenExpiresAt: minted.expiresAt, approvals, delivery, mode: 'control-plane' as const, launch: registered?.launch ?? null,
+        pane: record.pane, transcript, checkout: checkout.directory, reviewer: reviewerIdentity, tokenExpiresAt, approvals, delivery, mode: 'control-plane' as const, launch: registered?.launch ?? null,
         account: on.current.account ? { environment: on.current.account.name, kind: on.current.account.kind, quota: on.current.health?.quota ?? null, skipped: on.current.skipped } : null,
         recorded: 'the request is recorded; master status reconciles the verdict and closes the session' };
     });
@@ -922,26 +894,26 @@ export function staleReviewReason(record: StaleLookup, work: Work[] | undefined)
 const paneKey = (pane: string | null | undefined, agentName: string | null | undefined) => `${pane ?? ''}\0${agentName ?? ''}`;
 async function withdrawCredential(record: Pick<ReviewRecord, 'sessionDirectory'>): Promise<string | null> {
   try { await rm(record.sessionDirectory, { recursive: true, force: true }); return null; }
-  catch (error) { return `the reviewer credential directory ${record.sessionDirectory} could not be removed: ${error instanceof Error ? error.message : 'unknown reason'}`.slice(0, 500); }
+  catch (error) { return `the reviewer credential directory ${record.sessionDirectory} could not be removed: ${errorMessage(error, 'unknown reason')}`.slice(0, 500); }
+}
+async function closePane(pane: string, run: ChildRun | undefined, label: string) {
+  try { await closeHerdrPane(pane, run); return { gone: false, failure: undefined as string | undefined }; }
+  catch (error) { return paneAlreadyGone(error) ? { gone: true, failure: undefined } : { gone: false, failure: `Herdr could not close pane ${pane}${label}: ${errorMessage(error, 'unknown reason')}` }; }
 }
 
 async function closeReviewSession(root: string, record: ReviewRecord, dependencies: { run?: ChildRun; now: () => Date }, options: { state: ReviewRecord['state']; resolution?: string; force?: boolean }) {
-  let closeFailure: string | undefined, paneGone = false;
   if (!record.pane) liveRun(record.agentName)?.run.cancel(options.resolution ?? `the review session settled ${options.state}`);
   if (record.serve) await stopReviewServe(record.serve);
-  try { if (record.pane) await closeHerdrPane(record.pane, dependencies.run); }
-  catch (error) { if (paneAlreadyGone(error)) paneGone = true; else closeFailure = `Herdr could not close pane ${record.pane}: ${error instanceof Error ? error.message : 'unknown reason'}`; }
-  if (!closeFailure || options.force) {
-    const credential = await withdrawCredential(record);
-    if (credential) closeFailure = closeFailure ? `${closeFailure}; ${credential}`.slice(0, 500) : credential;
-  }
+  const pane = record.pane ? await closePane(record.pane, dependencies.run, '') : { gone: false, failure: undefined };
+  let closeFailure = pane.failure;
+  if (!closeFailure || options.force) closeFailure = [closeFailure, await withdrawCredential(record)].filter(Boolean).join('; ').slice(0, 500) || undefined;
   record.closeFailure = closeFailure;
   if (!closeFailure || options.force) {
     const failure = await settleCheckout(root, record.checkout);
     if (failure) record.checkoutFailure = failure; else delete record.checkoutFailure;
     record.state = options.state; record.closedAt = dependencies.now().toISOString();
     if (options.resolution) record.resolution = options.resolution;
-    if (paneGone) record.resolution = withPaneGone(options.resolution, record.pane!);
+    if (pane.gone) record.resolution = withPaneGone(options.resolution, record.pane!);
   }
   return closeFailure;
 }
@@ -962,35 +934,31 @@ export async function reconcileReviews(root: string, config: MasterConfig, depen
   const notLive: { key: string; sha: string; requestId?: string; id: string; agentName: string; account?: string; session?: string; resolution: string }[] = [];
   if (!ledger.reviews.length) return { reviews: ledger.reviews, changed: 0, released: [] as { pane: string; agentName: string }[], notLive };
   const readVerdict = dependencies.observe;
-  let readFailed = false;
+  let readFailed = false, changed = 0;
   const observe = async (record: ReviewRecord): Promise<ObservedVerdict | typeof unread> => {
     if (readFailed || !readVerdict) return unread;
     const answered = new Set(ledger.reviews.filter(entry => entry.id !== record.id && entry.key === record.key && entry.sha === record.sha && entry.verdict).map(entry => entry.verdict!.reviewId));
     try { return await readVerdict(record, 'control-plane', answered); }
     catch { readFailed = true; return unread; }
   };
-  const now = (dependencies.now ?? (() => new Date()))();
-  const close = (record: ReviewRecord, options: Parameters<typeof closeReviewSession>[3]) => closeReviewSession(root, record, { run: dependencies.run, now: () => now }, options);
+  const now = (dependencies.now ?? (() => new Date()))(), nowMs = now.getTime(), nowIso = now.toISOString();
+  const settle = async (record: ReviewRecord, options: Parameters<typeof closeReviewSession>[3]) => { await closeReviewSession(root, record, { run: dependencies.run, now: () => now }, options); changed++; };
   const recordNotLive = (record: ReviewRecord, resolution: string) => notLive.push({ key: record.key, sha: record.sha, requestId: record.requestId, id: record.id, agentName: record.agentName, account: record.account, session: record.session, resolution });
   const retry = dependencies.retry ?? (async (record: ReviewRecord, message: string) => { await deliverPrompt(record.agentName, message, dependencies.run); });
   const ackMs = acknowledgementMs(config);
-  let changed = 0;
   const pendingBefore = new Set(ledger.reviews.filter(record => record.state === 'pending').map(record => record.id));
   for (const record of ledger.reviews) {
     if (record.state !== 'pending') continue;
     if (record.launching) {
-      const launchingLive = (!record.pane && !!liveRun(record.agentName)) || !!dependencies.agents?.some(a => a.name === record.agentName);
-      if (now.getTime() - Date.parse(record.requestedAt) < (launchingLive ? reviewLaunchReservationMs : reviewNotLiveMs)) continue;
+      if (nowMs - Date.parse(record.requestedAt) < (reviewLive(record, dependencies.agents) ? reviewLaunchReservationMs : reviewNotLiveMs)) continue;
       delete record.launching;
-      const resolution = `${lostRunReason}: the launch reserved at ${record.requestedAt} never confirmed its runtime started and was not live 2 minutes after launch (${record.agentName}${record.account ? ` on ${record.account}` : ''}); released and relaunched on the next eligible account`;
-      await close(record, { state: 'failed', resolution, force: true });
+      const resolution = `${lostRunReason}: the launch reserved at ${record.requestedAt} never confirmed its runtime started and was not live 2 minutes after launch (${agentLabel(record)}); released and relaunched on the next eligible account`;
+      await settle(record, { state: 'failed', resolution, force: true });
       recordNotLive(record, resolution);
-      changed++;
       continue;
     }
     if (record.mode !== 'control-plane' && !record.verdict && !readVerdict) {
-      await close(record, { state: 'cancelled', resolution: `GitHub pull-request reviews are no longer read (GY-2010); the review of ${record.sha.slice(0, 12)} is asked again through the control plane`, force: true });
-      changed++;
+      await settle(record, { state: 'cancelled', resolution: `GitHub pull-request reviews are no longer read (GY-2010); the review of ${record.sha.slice(0, 12)} is asked again through the control plane`, force: true });
       continue;
     }
     const observed = record.verdict ?? (readVerdict ? await observe(record) : controlPlaneVerdict(record, dependencies.work));
@@ -998,54 +966,49 @@ export async function reconcileReviews(root: string, config: MasterConfig, depen
     const verdict = observed ?? undefined;
     const refusedLaunch = !verdict && record.mode === 'control-plane' ? controlPlaneRefusal(record, dependencies.work) : null;
     const dismissed = verdict?.state === 'DISMISSED' ? dismissalResolution(record, dependencies.work) : null;
-    const expired = !verdict && Date.parse(record.tokenExpiresAt) <= now.getTime();
+    const expired = !verdict && Date.parse(record.tokenExpiresAt) <= nowMs;
     const stale = verdict ? null : staleReviewReason(record, dependencies.work);
     let failed: string | null = refusedLaunch;
     if (!verdict && !expired && !stale && !failed && dependencies.agents) {
       const agent = dependencies.agents.find(candidate => candidate.name === record.agentName);
       const screen = () => readSessionScreen(record.agentName, dependencies.run);
-      const judged = await acknowledgeLaunch(record, agent, { now: now.getTime(), ackMs, result: false, screen });
+      const judged = await acknowledgeLaunch(record, agent, { now: nowMs, ackMs, result: false, screen });
       if (judged.changed) changed++;
-      const headlessLive = !record.pane && !!liveRun(record.agentName);
       if (!agent && record.session && dependencies.registry && !liveSessions(dependencies.registry).some(session => session.id === record.session))
         failed = `${lostRunReason}: the reviewer ${record.pane ? `pane ${record.pane}` : 'headless run'} (${record.agentName}) exited and its registry session ${record.session} is ended, without a verdict on ${record.sha.slice(0, 12)}; it is relaunched at once`;
-      else if (!record.pane && !agent && !headlessLive && now.getTime() - Date.parse(record.requestedAt) >= reviewNotLiveMs) {
-        failed = `${lostRunReason}: the reviewer session (${record.agentName}${record.account ? ` on ${record.account}` : ''}) was not live 2 minutes after launch without a verdict on ${record.sha.slice(0, 12)}; released and relaunched on the next eligible account`;
+      else if (!record.pane && !agent && !reviewLive(record) && nowMs - Date.parse(record.requestedAt) >= reviewNotLiveMs) {
+        failed = `${lostRunReason}: the reviewer session (${agentLabel(record)}) was not live 2 minutes after launch without a verdict on ${record.sha.slice(0, 12)}; released and relaunched on the next eligible account`;
         recordNotLive(record, failed);
       } else if (!agent || ['done', 'idle', 'blocked'].includes(agent.agent_status ?? '')) {
         if (!record.idleSince) {
-          record.idleSince = now.toISOString(); changed++;
-          if (agent && !record.repromptedAt) markReprompted(record, now.getTime());
+          record.idleSince = nowIso; changed++;
+          if (agent && !record.repromptedAt) markReprompted(record, nowMs);
           const item = dependencies.work?.find(entry => entry.key === record.key && entry.policyRevision === record.policyRevision);
           if (record.pane) try { await retry(record, reviewRetryPrompt(config.repository, record, item?.criteria, config.cliPath, item?.scenarioRequirements)); } catch {}
-        } else if (now.getTime() - Date.parse(record.idleSince) >= (record.acknowledgedAt ? reviewVerdictReminderMs : reviewIdleGraceMs) && settlementDue(record, agent, { now: now.getTime(), ackMs })) failed = await settlementReason(record, agent, { now: now.getTime(), ackMs, screen }, agent?.agent_status === 'blocked'
+        } else if (nowMs - Date.parse(record.idleSince) >= (record.acknowledgedAt ? reviewVerdictReminderMs : reviewIdleGraceMs) && settlementDue(record, agent, { now: nowMs, ackMs })) failed = await settlementReason(record, agent, { now: nowMs, ackMs, screen }, agent?.agent_status === 'blocked'
           ? `the reviewer session ended waiting on input (Herdr reports it blocked) instead of deciding on its own, without a verdict on ${record.sha.slice(0, 12)}`
           : `the reviewer session finished (${agent?.agent_status ?? 'gone from Herdr'}) without posting a verdict on ${record.sha.slice(0, 12)}`);
       } else {
         if (record.idleSince) { delete record.idleSince; changed++; }
         const silence = reviewSilenceMs(config);
-        if (Date.parse(record.requestedAt) <= now.getTime() - silence) {
+        if (Date.parse(record.requestedAt) <= nowMs - silence) {
           const words = sessionWords(await screen());
           if (words) {
             const digest = screenDigest(words);
             if (record.silentSince && record.silentScreen === digest) {
-              if (now.getTime() - Date.parse(record.silentSince) >= silence)
-                failed = silentReviewReason(Math.max(1, Math.round((now.getTime() - Date.parse(record.silentSince)) / 60_000)));
-            } else if (record.silentScreen !== digest || !record.silentSince) {
-              record.silentScreen = digest; record.silentSince = now.toISOString(); changed++;
-            }
+              if (nowMs - Date.parse(record.silentSince) >= silence) failed = silentReviewReason(Math.max(1, Math.round((nowMs - Date.parse(record.silentSince)) / 60_000)));
+            } else { record.silentScreen = digest; record.silentSince = nowIso; changed++; }
           }
         }
       }
     }
-    if (verdict && !record.acknowledgedAt) { record.acknowledgedAt = now.toISOString(); changed++; }
+    if (verdict && !record.acknowledgedAt) { record.acknowledgedAt = nowIso; changed++; }
     if (!verdict && !expired && !stale && !failed) continue;
     if (verdict) record.verdict = verdict;
-    await close(record, dismissed ? { state: 'failed', resolution: dismissed, force: true }
+    await settle(record, dismissed ? { state: 'failed', resolution: dismissed, force: true }
       : verdict ? { state: 'completed', force: true }
       : stale ? { state: 'cancelled', resolution: stale, force: true }
       : { state: failed ? 'failed' : 'expired', resolution: failed ?? `the reviewer token expired at ${record.tokenExpiresAt} without a verdict on ${record.sha.slice(0, 12)}`, force: !failed && !sessionReported(dependencies.agents, record.agentName) });
-    changed++;
   }
   // Sweep settled sessions that still hold a pane in Herdr (bounded by settledCloseAttempts).
   const released: { pane: string; agentName: string }[] = [];
@@ -1062,13 +1025,9 @@ export async function reconcileReviews(root: string, config: MasterConfig, depen
     }
     if (pendingNames.has(record.agentName) || (record.closeAttempts ?? 0) >= settledCloseAttempts) continue;
     record.closeAttempts = (record.closeAttempts ?? 0) + 1;
-    let paneFailure: string | null = null;
-    try { await closeHerdrPane(record.pane, dependencies.run); released.push({ pane: record.pane, agentName: record.agentName }); }
-    catch (error) {
-      if (paneAlreadyGone(error)) released.push({ pane: record.pane, agentName: record.agentName });
-      else paneFailure = `Herdr could not close pane ${record.pane} of the settled session holding ${record.agentName}: ${error instanceof Error ? error.message : 'unknown reason'}`;
-    }
-    const failure = [paneFailure, await withdrawCredential(record)].filter(Boolean).join('; ').slice(0, 500);
+    const closed = await closePane(record.pane, dependencies.run, ` of the settled session holding ${record.agentName}`);
+    if (!closed.failure) released.push({ pane: record.pane, agentName: record.agentName });
+    const failure = [closed.failure, await withdrawCredential(record)].filter(Boolean).join('; ').slice(0, 500);
     if (failure) record.closeFailure = failure; else delete record.closeFailure;
     changed++;
   }
