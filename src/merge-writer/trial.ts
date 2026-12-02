@@ -1,4 +1,4 @@
-import { trialCpuMonitor, trialOverloadFault, type TrialCpuReading } from './trial-cpu.js';
+import { trialCpuLines, trialCpuMonitor, trialOverloadFault, type TrialCpuReading } from './trial-cpu.js';
 // Concern: the merge writer's trial merge — the exact merge commit of a head onto main, and its build and affected tests in a credential-free checkout.
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, realpathSync, statfsSync } from 'node:fs';
@@ -394,7 +394,7 @@ export interface TrialRun {
   timedOut?: boolean;
   e2e?: TrialE2eCase[];
   checks?: Record<string, 'pass' | 'fail'>;
-  testCache?: { cached: number; ran: number };
+  testCache?: { cached: number; ran: number }; host?: string; cpu?: string[];
 }
 export const trialPhases = ['install', 'build', 'selection', 'tests'] as const;
 export type TrialPhase = typeof trialPhases[number];
@@ -829,7 +829,7 @@ export function runnerRecords(text: string): { file: string; passed: boolean }[]
 }
 
 /** What a failed attempt's error was, beyond its own fields: the phase it ended in and every phase's time so far (GY-1832). */
-const attemptContext = new WeakMap<object, { phase: TrialPhase; phases: TrialPhaseDurations; attempts?: TrialNoVerdict[] }>();
+const attemptContext = new WeakMap<object, { phase: TrialPhase; phases: TrialPhaseDurations; attempts?: TrialNoVerdict[]; host?: string; cpu?: string[] }>();
 /**
  * The outcome of a trial attempt that rejected (GY-1832): a timeout, a cancelled runner child or a
  * host failure, with the phase it was in, the reason and the phases' times. A runner child ended
@@ -845,11 +845,12 @@ function trialNoVerdict(error: unknown): TrialNoVerdict {
 }
 /** Every attempt of a trial that ended with `error` and reached no verdict, oldest first (GY-1832); one entry for an error no retry wrapped. */
 export const trialAttempts = (error: unknown): TrialNoVerdict[] => (typeof error === 'object' && error ? attemptContext.get(error)?.attempts : undefined) ?? [trialNoVerdict(error)];
-/** Attaches `attempts` to a trial error so its record carries every attempt the run made (GY-3159). */
-export function setTrialAttempts(error: unknown, attempts: TrialNoVerdict[]): void {
+export const trialErrorDiagnostics = (error: unknown): { host?: string; cpu?: string[] } => { const ctx = typeof error === 'object' && error ? attemptContext.get(error) : undefined; return { ...(ctx?.host ? { host: ctx.host } : {}), ...(ctx?.cpu?.length ? { cpu: ctx.cpu } : {}) }; };
+/** Attaches `attempts` (and any host/cpu diagnostics) to a trial error so its record carries every attempt the run made (GY-3159, GY-4621). */
+export function setTrialAttempts(error: unknown, attempts: TrialNoVerdict[], diagnostics?: { host?: string; cpu?: string[] }): void {
   if (typeof error !== 'object' || !error || !attempts.length) return;
   const last = attempts.at(-1)!;
-  attemptContext.set(error, { ...(attemptContext.get(error) ?? { phase: last.phase, phases: last.phases }), attempts });
+  attemptContext.set(error, { ...(attemptContext.get(error) ?? { phase: last.phase, phases: last.phases }), attempts, ...(diagnostics?.host ? { host: diagnostics.host } : {}), ...(diagnostics?.cpu?.length ? { cpu: diagnostics.cpu } : {}) });
 }
 
 /** Runs `runTrialAttempt`, retrying once (`trialRetries`) on host/timeout/cancel no-verdict errors (GY-1832). */
@@ -902,7 +903,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
   let localFallbackSlot: HeldSlot | null = null, localFallbackSlotDepth = 0;
   // GY-4176: step indices start at 9001 (within 1..9999) so step record files never collide with shard files.
   const firstRemoteStepIndex = 9001;
-  let remoteTrial: { host: string; shortHost: string; reading: HostReading; transport: ShardSshSession; session: ReturnType<typeof remoteShardSession>; stepIndex: number } | null = null;
+  let remoteTrial: { host: string; shortHost: string; reading: HostReading; transport: ShardSshSession; session: ReturnType<typeof remoteShardSession>; stepIndex: number } | null = null, trialRunHost = machineName(hostname());
   const stepLabelFor = (label: string, localOnly = false) => remoteTrial && !localOnly ? `${label} on ${remoteTrial.shortHost}` : label;
   const onRemoteLog = (line: string) => { log.push(line); input.onLog?.(line); };
   const readHostsFor = (transport: ShardSshSession, cores = cpu.cores(), hostsFile?: string) =>
@@ -1106,7 +1107,8 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     const failedE2e = e2e.some(entry => entry.failed > 0 || entry.missing || entry.executed === 0);
     const heat = build === 'fail' || tests.failed.length ? heatWaitSeconds(log.join('\n')) : 0;
     if (heat > 60) throw new TrialHeatError(stepLabel, heat, build === 'fail' || failedE2e ? [] : tests.failed);
-    return { build, tests, durationMs: Math.max(0, now() - startedAt), logTail: logTail === undefined ? tail() : `${logTail}\n${line}`, runnerExit, ...(groups ? { groups } : {}), phases: closed,
+    const cpuLines = trialCpuLines(log);
+    return { build, tests, durationMs: Math.max(0, now() - startedAt), logTail: logTail === undefined ? tail() : `${logTail}\n${line}`, runnerExit, ...(groups ? { groups } : {}), phases: closed, host: remoteTrial?.shortHost ?? trialRunHost, ...(cpuLines.length ? { cpu: cpuLines } : {}),
       ...(detail?.failingCase ? { failingCase: detail.failingCase } : {}), ...(detail?.timedOut ? { timedOut: true } : {}), ...(testCache.cached + testCache.ran ? { testCache } : {}), ...(e2e.length ? { e2e } : {}) };
   };
   const failBuild = (failed: string[] = [], detail?: { failingCase?: string | null; timedOut?: boolean }) =>
@@ -1159,7 +1161,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
       } else await initDependencyCache(runImage ?? trialImage(), false);
       session = openRemoteSession(transport, [checked.reading], { onLog: onRemoteLog });
       await session.ready(target);
-      remoteTrial = { host: target, shortHost, reading: checked.reading, transport, session, stepIndex: firstRemoteStepIndex };
+      remoteTrial = { host: target, shortHost, reading: checked.reading, transport, session, stepIndex: firstRemoteStepIndex }; trialRunHost = shortHost;
       return true;
     } catch (error) {
       await closeTransport();
@@ -1796,7 +1798,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
           catch (error) {
             if (!(error instanceof HostDroppedError)) throw error;
             log.push(`[remote] trial host ${remoteTrial!.host} dropped (${error.reason}); falling back to this machine`);
-            await closeRemoteTrial();
+            await closeRemoteTrial(); trialRunHost = machineName(hostname());
           }
         }
       }
@@ -1815,7 +1817,7 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     const activeFallback = localFallbackSlot as HeldSlot | null;
     if (activeFallback) { activeFallback.release(); localFallbackSlot = null; }
   }
-  const setAttemptContext = (error: unknown) => { if (typeof error === 'object' && error) attemptContext.set(error, { phase, phases: enter() }); };
+  const setAttemptContext = (error: unknown) => { if (typeof error === 'object' && error) { const cpuLines = trialCpuLines(log); attemptContext.set(error, { phase, phases: enter(), host: trialRunHost, ...(cpuLines.length ? { cpu: cpuLines } : {}) }); } };
   if ('error' in settled) setAttemptContext(settled.error);
   if (guarded && lookupPoisoned(guarded)) { settled = { error: new TrialEnvironmentError(guarded) }; setAttemptContext(settled.error); }
   const failures: { directory: string; cause: unknown }[] = [];

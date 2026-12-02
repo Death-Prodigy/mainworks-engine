@@ -12,7 +12,7 @@ import { readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detachedLaunch, processIdentity, readRunMeta, runAlive, runContainment, runEnvironment, runFiles, signalRun, type RunMeta } from '../runner/pi.js';
-import { setTrialAttempts, TrialCancelledError, TrialTimeoutError, TrialRunnerError, type TrialNoVerdict, type TrialStepReport } from './trial.js';
+import { setTrialAttempts, trialErrorDiagnostics, TrialCancelledError, TrialTimeoutError, TrialRunnerError, type TrialNoVerdict, type TrialStepReport } from './trial.js';
 import { TrialHeatError } from './trial-load.js';
 import { harnessModules, trialImage } from './trial-container.js';
 import { heldJobEnvironment } from '../master/verification-slots.js';
@@ -31,7 +31,7 @@ export interface TrialRunSpec extends TrialRunRequest { version: 1; root: string
 /** The run's verdict or its own failure, as the run records it for whichever loop reads it. */
 type TrialRunOutcome = { ok: true; run: MergeTrialRun } | { ok: false; error: SerializedTrialError };
 /** A run's failure as it crosses the process boundary: the error's class, message and fields, with every attempt the run made (GY-1832). */
-export interface SerializedTrialError { name: string; message: string; attempts: TrialNoVerdict[];
+export interface SerializedTrialError { name: string; message: string; attempts: TrialNoVerdict[]; host?: string; cpu?: string[];
   phase?: TrialPhaseText; durationMs?: number; logTail?: string; status?: number | null; signal?: string | null; files?: string[]; finished?: number; outputTail?: string; mergeSha?: string; reason?: string; step?: string; seconds?: number }
 type TrialPhaseText = TrialTimeoutError['phase'];
 
@@ -79,7 +79,7 @@ export function lastHostFallbacks(root: string): Map<string, { reason: string; a
 
 /** A run's error as it crosses the process boundary, with every attempt the run made. */
 export function serializeTrialError(error: unknown, attempts: readonly TrialNoVerdict[]): SerializedTrialError {
-  const base = { name: error instanceof Error ? error.name : 'Error', message: error instanceof Error ? error.message : String(error), attempts: [...attempts] };
+  const base = { name: error instanceof Error ? error.name : 'Error', message: error instanceof Error ? error.message : String(error), attempts: [...attempts], ...trialErrorDiagnostics(error) };
   if (error instanceof TrialTimeoutError) return { ...base, name: 'TrialTimeoutError', phase: error.phase, durationMs: error.durationMs, logTail: error.logTail };
   if (error instanceof TrialRunnerError) return { ...base, name: 'TrialRunnerError', phase: error.phase, status: error.status, signal: error.signal, files: [...error.files], finished: error.finished, outputTail: error.outputTail, mergeSha: error.mergeSha, durationMs: error.durationMs };
   if (error instanceof TrialCancelledError) return { ...base, name: 'TrialCancelledError', reason: error.reason };
@@ -96,7 +96,7 @@ function reconstructTrialError(serialized: SerializedTrialError): Error {
       : serialized.name === 'TrialCancelledError' ? new TrialCancelledError(serialized.reason ?? serialized.message)
       : serialized.name === 'TrialHeatError' && serialized.step !== undefined && typeof serialized.seconds === 'number'
         ? new TrialHeatError(serialized.step, serialized.seconds, serialized.files ?? []) : new Error(serialized.message);
-  setTrialAttempts(error, serialized.attempts ?? []);
+  setTrialAttempts(error, serialized.attempts ?? [], { ...(serialized.host ? { host: serialized.host } : {}), ...(serialized.cpu?.length ? { cpu: serialized.cpu } : {}) });
   return error;
 }
 

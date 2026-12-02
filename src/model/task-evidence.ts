@@ -45,3 +45,113 @@ export function trialTimings(rows: readonly LedgerRow[], now: number): TrialTimi
       ...(e2e.length ? [{ name: 'e2e', passed: e2e.filter(passedCase).length, failed: e2e.filter(entry => !passedCase(entry)).length, total: e2e.length }] : [])],
     slowest: counts?.slowest ?? null, soFar: !verdict && !!counts, output: ended ? null : reports.findLast(row => row.payload.output)?.payload.output ?? null };
 }
+
+export interface TrialOutputStep {
+  step: string;
+  durationMs: number;
+  result: 'passed' | 'failed' | 'running';
+  host: string | null;
+}
+
+export interface TrialOutputFailure {
+  test: string;
+  assertion: string | null;
+  host?: string | null;
+}
+
+export interface TrialOutput {
+  head: string;
+  mergeSha: string | null;
+  outcome: 'verdict' | 'timeout' | 'cancelled' | 'host-failure' | 'running';
+  build: 'pass' | 'fail' | null;
+  host: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  durationMs: number;
+  steps: TrialOutputStep[];
+  failures: TrialOutputFailure[];
+  cpu: string[];
+  reason: string | null;
+}
+
+const stepHostOf = (step: string, fallback: string | null) =>
+  /^(?:checkout|scan|install|build|selection|tests(?:: .+)?)\s+on\s+([^\s(]+)$/.exec(step)?.[1] ?? fallback;
+
+/** GY-4621: the newest merge trial's full diagnostic output for `mainworks trial GY-N`: steps with timings and host, failing tests with full assertions, and `[cpu]` lines. */
+export function latestTrialOutput(rows: readonly LedgerRow[], now: number): TrialOutput | null {
+  const from = rows.findLastIndex(row => row.kind === mergeLedgerKinds.intent);
+  const intent = from >= 0 ? rows[from]!.payload : null;
+  const fallbackEnded = from < 0 ? rows.findLast(row => row.kind === mergeTrialKind) : undefined;
+  const head = intent?.head ?? fallbackEnded?.payload?.head;
+  if (!head) return null;
+  const own = (from >= 0 ? rows.slice(from + 1) : rows).filter(row => row.payload?.head === head);
+  const reports = own.filter(row => row.kind === mergeTrialStepKind);
+  const started = reports
+    .filter((row, index) => index === 0 || row.payload.step !== reports[index - 1]!.payload.step || row.payload.at !== reports[index - 1]!.payload.at)
+    .map(row => ({ step: String(row.payload.step), at: Date.parse(row.payload.at) }));
+  const ended = own.findLast(row => row.kind === mergeTrialKind) ?? fallbackEnded;
+  const refused = own.findLast(row => row.kind === mergeLedgerKinds.refused);
+  const trial = ended?.payload;
+  const finished = ended ? new Date(ended.created_at).getTime() : null;
+  const trialHost: string | null = typeof trial?.host === 'string' && trial.host ? trial.host : null;
+  const stepFailed = (step: string, last: boolean) => !trial ? false : trial.outcome !== 'verdict' ? last
+    : (step === 'build' || step.startsWith('build on ')) ? trial.build === 'fail'
+    : (step === 'tests' || step.startsWith('tests on ')) ? (trial.tests?.failed?.length ?? 0) > 0
+    : (step === 'tests: e2e' || step.startsWith('tests: e2e on ')) && (trial.e2e ?? []).some((entry: any) => entry.failed > 0 || entry.missing);
+
+  const steps: TrialOutputStep[] = started.length
+    ? started.map(({ step, at }, index) => {
+        const last = index === started.length - 1;
+        return {
+          step,
+          durationMs: Math.max(0, (last ? finished ?? now : started[index + 1]!.at) - at),
+          result: last && !trial ? 'running' : stepFailed(step, last) ? 'failed' : 'passed',
+          host: stepHostOf(step, trialHost),
+        };
+      })
+    : trial?.phases && typeof trial.phases === 'object'
+      ? Object.entries(trial.phases as Record<string, unknown>)
+          .filter(([, ms]) => typeof ms === 'number' && ms > 0)
+          .map(([phase, ms]) => ({
+            step: phase,
+            durationMs: Math.max(0, ms as number),
+            result: (trial.outcome !== 'verdict' ? trial.phase === phase : phase === 'build' ? trial.build === 'fail' : phase === 'tests' ? (trial.tests?.failed?.length ?? 0) > 0 : false) ? 'failed' : 'passed',
+            host: trialHost,
+          }))
+      : [];
+
+  const failures: TrialOutputFailure[] = [];
+  if (trial?.outcome === 'verdict') {
+    for (const file of (trial.tests?.failed ?? []) as string[]) {
+      failures.push({ test: file, assertion: trial.tests?.assertions?.[file] ?? null });
+    }
+    for (const entry of (trial.e2e ?? []) as any[]) {
+      if (entry.failed > 0 || entry.missing) {
+        failures.push({ test: String(entry.proof), assertion: entry.failingStep ?? (entry.missing ? 'missing' : null), ...(entry.host ? { host: String(entry.host) } : {}) });
+      }
+    }
+  }
+  const cpu: string[] = Array.isArray(trial?.cpu) ? trial.cpu.filter((line: unknown): line is string => typeof line === 'string') : [];
+  const startedAt: string | null = typeof intent?.at === 'string' ? intent.at : null;
+  const durationMs = typeof trial?.durationMs === 'number'
+    ? trial.durationMs
+    : startedAt ? Math.max(0, (finished ?? now) - Date.parse(startedAt)) : 0;
+  const reason: string | null = trial?.outcome && trial.outcome !== 'verdict'
+    ? (typeof trial.reason === 'string' && trial.reason ? trial.reason : null)
+    : (typeof refused?.payload?.reason === 'string' && refused.payload.reason ? refused.payload.reason : null);
+
+  return {
+    head: String(head),
+    mergeSha: typeof (trial?.mergeSha ?? intent?.mergeSha) === 'string' ? String(trial?.mergeSha ?? intent?.mergeSha) : null,
+    outcome: trial?.outcome ?? 'running',
+    build: trial?.outcome === 'verdict' ? trial.build : null,
+    host: trialHost ?? steps.find(step => step.host)?.host ?? null,
+    startedAt,
+    finishedAt: finished === null ? null : new Date(finished).toISOString(),
+    durationMs,
+    steps,
+    failures,
+    cpu,
+    reason,
+  };
+}

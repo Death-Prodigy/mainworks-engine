@@ -18,6 +18,8 @@ function trialCpuUsage(before: TrialCpuReading | null, after: TrialCpuReading | 
 }
 export const usableTrialCores = (cores: number, steal: number) => Math.max(1, cores * (1 - steal));
 export { trialOverloadPrefix } from '../model/merge-queue.js';
+export const trialCpuLines = (lines: readonly string[]): string[] =>
+  lines.flatMap(entry => entry.split('\n')).map(line => line.trim()).filter(line => line.startsWith('[cpu] ')).slice(-100).map(line => line.slice(0, 300));
 export const trialOverloadFault = (error: unknown) => error instanceof Error && error.message.startsWith(trialOverloadPrefix);
 class TrialOverloadError extends Error {
   constructor(step: string, usage: NonNullable<ReturnType<typeof trialCpuUsage>>, cores: number) {

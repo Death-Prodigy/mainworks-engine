@@ -46,6 +46,7 @@ const tests = z.object({ passed: z.number().int().min(0), failed: z.array(z.stri
   /** GY-3599: the file that ran longest, for the Task page. */ slowest: z.object({ file: z.string().max(300), durationMs: z.number().int().min(0) }).strict().optional(),
   /** GY-3867, GY-4089: the failing assertion message (with newlines) of each failed file whose output names one. */ assertions: z.record(z.string().max(300), z.string().max(trialAssertionBound)).optional() }).strict();
 const trialPhase = z.enum(trialPhases), trialNoVerdictOutcome = z.enum(['timeout', 'cancelled', 'host-failure']);
+const trialHost = z.string().min(1).max(200), trialCpu = z.array(z.string().max(300)).max(100);
 const trialPhaseDurations = z.object(Object.fromEntries(trialPhases.map(phase => [phase, z.number().min(0)])) as Record<TrialPhase, z.ZodNumber>).strict();
 const trialAttempts = z.array(z.object({ outcome: trialNoVerdictOutcome, phase: trialPhase, reason: z.string().max(1000), phases: trialPhaseDurations }).strict()).max(10);
 /** Every e2e result one trial can owe: one item's 50 criteria of 20 proofs. */
@@ -66,9 +67,9 @@ export const mergeRecordBodySchema = z.discriminatedUnion('kind', [
       // GY-3267: each browser case's kept screenshots (after the candidate, before the base tip), base64 PNGs within the trial's capture bound.
       screenshots: z.array(z.object({ case: z.string().min(1).max(200),
         before: z.string().max(Math.ceil(trialScreenshotBytesMax / 3) * 4).optional(), after: z.string().max(Math.ceil(trialScreenshotBytesMax / 3) * 4).optional() }).strict()).max(trialScreenshotCasesMax).optional(),
-      preview: previewVerdictSchema.optional(), flaked: trialFlakedSchema.optional(), batch: z.array(z.string().min(1).max(100)).max(4).optional() }).strict(),
+      preview: previewVerdictSchema.optional(), flaked: trialFlakedSchema.optional(), batch: z.array(z.string().min(1).max(100)).max(4).optional(), host: trialHost.optional(), cpu: trialCpu.optional() }).strict(),
     z.object({ kind: z.literal('trial'), head: sha, baseTip: sha, mergeSha: sha, outcome: trialNoVerdictOutcome, phase: trialPhase, reason: z.string().min(1).max(1000),
-      phases: trialPhaseDurations, attempts: trialAttempts.min(1), durationMs: z.number().int().min(0) }).strict(),
+      phases: trialPhaseDurations, attempts: trialAttempts.min(1), durationMs: z.number().int().min(0), host: trialHost.optional(), cpu: trialCpu.optional() }).strict(),
   ]),
   z.object({ kind: z.literal('pushed'), mergeSha: sha, pushedAt: instant }).strict(),
   z.object({ kind: z.literal('reconciled'), mergeSha: sha, observedTip: sha }).strict(),
