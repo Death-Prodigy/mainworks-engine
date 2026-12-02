@@ -14,6 +14,7 @@ const launchTestFiles = [
   'tests/passed-trial-requeued-after-acceptance.test.ts',
   'tests/headless-workers.test.ts',
   'tests/reporter-identity.test.ts',
+  'tests/headless-reviewers.test.ts',
   'tests/helper-update-without-env.test.ts',
 ];
 

@@ -30,7 +30,7 @@ import { runtimeSandboxes, sessionWritablePaths, verifyWorkerSandbox, type Sandb
 import { withVerificationPath } from './master/verification-slots.js';
 import { findingLocation } from './review-cap.js';
 import { postReview, verdictStateOf, writeReviewBinding } from './review-post.js';
-import { defaultHeadlessExec, jsonAnswer, liveSessionHosts, startHeadlessSession, type HeadlessAdopter, type HeadlessExec } from './headless-session.js';
+import { defaultHeadlessExec, jsonAnswer, liveSessionHosts, startHeadlessSession, type HeadlessAdopter, type HeadlessExec, type HeadlessSession } from './headless-session.js';
 import { liveRun } from './runner/registry.js';
 import { lostRunReason } from './producer.js';
 import { liveSessions, type AgentRegistry } from './model/registry.js';
@@ -586,7 +586,7 @@ export async function launchReview(root: string, work: Work, profileName: string
   recordCouldNotRun?: (config: Pick<MasterConfig, 'url' | 'credentialFile'>, work: Work, review: { reviewer: string; sha: string; baseSha: string; reason: string }) => Promise<unknown>;
   registerLaunch?: (work: Work, launch: ControlPlaneLaunchInput) => Promise<{ launch: string }>;
   headless?: HeadlessExec | null;
-  headlessStartupMs?: number;
+  headlessStartupMs?: HeadlessSession<unknown>['startupMs'];
   replaceDead?: boolean;
   sessionHost?: (kind: string) => Promise<string | null>;
 } = {}) {
@@ -778,7 +778,7 @@ export async function launchReview(root: string, work: Work, profileName: string
           ...(serving ? { serve: serving.directory } : {}) };
         if (product) await mkdir(headlessContext.screenshots = host ? join(checkout.worktree, '.mainworks-screenshots') : join(checkout.directory, 'screenshots'), { recursive: true });
         const memory = await readProjectMemory(root).catch(() => null);
-        const maps = await (dependencies.verificationMaps ?? readVerificationMaps)(root, config.baseBranch).catch(() => []);
+        const maps = await (dependencies.verificationMaps ?? ((r, b) => readVerificationMaps(r, b, dependencies.run)))(root, config.baseBranch).catch(() => []);
         const request = (answer?: string) => reviewPrompt(config, binding, checkout, undefined, reservation.record.reviewInputs!.criteria, reservation.record.reviewRound, work.observation?.candidate.sha === binding.sha ? work.observation.files : null, null, memory, { maps, paths: [...new Set([work.description, ...work.criteria.map(criterion => criterion.text)].flatMap(namedPaths))] }, { head: binding.sha, baseTip: binding.baseSha, ...(postMerge ? { postMerge: { mergeSha: postMerge.mergeSha } } : {}), ...(changedAssertions.length ? { changedAssertions } : {}), ...(product ? { product: true, trialEvidence: productTrialEvidence(work, binding.sha), ...(work.preview?.state === 'running' ? { previewUrl: `${config.url}${work.preview.path}/` } : {}), ...(serving ? { servedUrl: serving.url } : remoteServe ? { servedUrl: remoteServe.url } : {}), ...(noApp ? { noApp: true } : {}) } : {}), ...(answer ? { answer } : {}) }, reservation.record.reviewInputs?.scenarioRequirements);
         const moveAccount = moveOffLoggedOutAccount(config, profile, work.key, on, dependencies.probe, next => prepareAccountLaunch(next.account));
         const diffAndAnswer = `${await reviewDiff(root, binding.baseSha, binding.sha, dependencies.run)}\n${headlessReviewAnswer(binding.key, product, headlessContext.screenshots)}`;

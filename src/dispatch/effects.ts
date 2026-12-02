@@ -1,4 +1,5 @@
-import type { HeadlessExec } from '../headless-session.js';
+import type { HeadlessExec, HeadlessSession } from '../headless-session.js';
+import type { FleetProbe } from '../fleet.js';
 import { type SessionInventory, sessionInventory } from '../session-inventory.js';
 import { randomUUID } from 'node:crypto';
 import { childRunner, type ChildRun } from '../child-runner.js';
@@ -92,7 +93,7 @@ export interface DispatchEffects {
   persist: (cursor: DispatchCursor) => Promise<void>;
 }
 /** Effects bound to the real coordinator process; `config` may be a live source the loop reloads. */
-export function dispatchEffects(root: string, config: MasterConfig | (() => MasterConfig), deps: { snapshot: (timeoutMs?: number) => Promise<{ work: Work[]; now: string }>; mutate: (path: string, body: unknown, requestId?: string) => Promise<any>; run?: ChildRun; coordinatorRoot?: string; headless?: HeadlessExec; log?: (line: string) => void; now?: () => number }): DispatchEffects {
+export function dispatchEffects(root: string, config: MasterConfig | (() => MasterConfig), deps: { snapshot: (timeoutMs?: number) => Promise<{ work: Work[]; now: string }>; mutate: (path: string, body: unknown, requestId?: string) => Promise<any>; run?: ChildRun; coordinatorRoot?: string; headless?: HeadlessExec; headlessStartupMs?: HeadlessSession<unknown>['startupMs']; probe?: FleetProbe; log?: (line: string) => void; now?: () => number }): DispatchEffects {
   // The dispatcher's own bounded asynchronous runner (GY-125): a `herdr agent start` that takes
   // its whole thirty seconds is awaited here, and the cycle's snapshot read beside it is served.
   const run = deps.run ?? childRunner({ timeoutMs: 90_000 });
@@ -118,7 +119,7 @@ export function dispatchEffects(root: string, config: MasterConfig | (() => Mast
     },
     // Each launch's reads of its own pane are watched: a runtime that exited on its provider's
     // limit notice is failed over below rather than counted as a refusal.
-    launchReview: (work, request, profile, agents, observedAt) => launchReview(root, work, profile.name, agents, observedAt, { run, headless: deps.headless, coordinatorRoot: deps.coordinatorRoot, requestId: request.id, request: { sha: request.sha, baseSha: request.baseSha, policyRevision: request.policyRevision } }),
+    launchReview: (work, request, profile, agents, observedAt) => launchReview(root, work, profile.name, agents, observedAt, { run, headless: deps.headless, ...(deps.headlessStartupMs !== undefined ? { headlessStartupMs: deps.headlessStartupMs } : {}), ...(deps.probe ? { probe: deps.probe } : {}), coordinatorRoot: deps.coordinatorRoot, requestId: request.id, request: { sha: request.sha, baseSha: request.baseSha, policyRevision: request.policyRevision } }),
     // The product review (GY-2989): the same session machinery, with the product prompt and a product launch registration.
     launchProductReview: (work, request, profile, agents, observedAt) => launchReview(root, work, profile.name, agents, observedAt, { run, headless: deps.headless, coordinatorRoot: deps.coordinatorRoot, requestId: request.id, request: { sha: request.sha, baseSha: request.baseSha, policyRevision: request.policyRevision }, product: true, refuseServeTurn: true }),
     launchProducer: (work, request, profile, agents, observedAt) => { const watch = watchInstantExit(run, deps.now); return launchProducer(root, work, request, profile, agents, observedAt, { run: watch.run, start: watch.start, coordinatorRoot: deps.coordinatorRoot }).catch(error => { throw watch.classify(error); }); },

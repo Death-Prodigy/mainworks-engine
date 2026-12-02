@@ -1,7 +1,7 @@
 {
   "id": "headless-reviewers",
   "title": "Every reviewer runtime runs headless",
-  "description": "Real dispatch, registry reservations and verdict posting across all 23 runtime kinds, with one-task stub executables, same-dispatch account failover and host confinement.",
+  "description": "Real dispatch plus reviewer launches, registry reservations and verdict posting across all 23 runtime kinds, with one-task stub executables, same-dispatch account failover and host confinement.",
   "tags": ["review"],
   "target": "any",
   "required": true,
