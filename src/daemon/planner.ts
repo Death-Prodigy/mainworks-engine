@@ -1,6 +1,6 @@
-// Concern: GY-3835, GY-3865, GY-4292, GY-4314 — launch one headless planner session to draft up to three
+// Concern: GY-3835, GY-3865, GY-4292, GY-4314, GY-4591 — launch one headless planner session to draft up to three
 // unreleased items (why + simplest) when ready supply is below low-water with free builder slots (or the
-// empty-board alarm holds 30m) and no draft was filed within the active cooldown (30m empty-board, 2h otherwise).
+// empty-board alarm holds 30m) and no draft was filed within the active cooldown (30m empty-board or below low-water with no drafts awaiting criteria, 2h otherwise).
 import type { GateRecord } from '../batch-gate.js';
 import type { Cycle } from './cycle.js';
 import { emptyBoardAlarmSince } from './stall-alarm.js';
@@ -202,14 +202,18 @@ export function plannerStep(
   const start = effects.planner;
   if (!start || config.forPerson || config.run.planner?.enabled === false || launcher.busy(plannerKey)) return;
   const work = snapshot.work, open = work.filter(item => item.stage !== 'done'), alarmSince = emptyBoardAlarmSince(state);
-  if (open.filter(isPlannerDraftAwaitingCriteria).length >= maxPlannerDrafts) return;
+  const draftsAwaiting = open.filter(isPlannerDraftAwaitingCriteria).length;
+  if (draftsAwaiting >= maxPlannerDrafts) return;
   const freeSlots = options?.freeSlots ?? (config.workers.length - work.flatMap(item => item.sessions ?? []).filter(s => s.kind === 'implementation' && s.state === 'running').length);
   const readyCount = open.filter(item => isReadyOrReleasedUnclaimed(item, clock)).length;
   const doneIds = new Set(work.filter(item => item.stage === 'done').map(item => item.id));
   const releasableCount = options?.releasableCount ?? open.filter(item => item.criteria.length > 0 && isOpenUnheld(item) && !item.ready && item.dependencies.every(dep => doneIds.has(dep))).length;
   if (!(alarmSince !== null && clock - alarmSince >= plannerHoldMs) && !(freeSlots > 0 && readyCount < supplyLowWater)) return;
 
-  const cooldownMs = freeSlots > 0 && readyCount === 0 && releasableCount === 0 ? plannerHoldMs : plannerCooldownMs;
+  const cooldownMs =
+    freeSlots > 0 && ((readyCount === 0 && releasableCount === 0) || (readyCount + releasableCount < supplyLowWater && draftsAwaiting === 0))
+      ? plannerHoldMs
+      : plannerCooldownMs;
   const prior = state.planner, since = (when: string | null | undefined) => when ? clock - Date.parse(when) : Infinity;
   if (work.some(item => isPlannerDraft(item) && since(item.createdAt) < cooldownMs) || since(prior?.filedAt) < cooldownMs || since(prior?.nextAt) < 0 || since(prior?.at) < plannerHoldMs) return;
 
