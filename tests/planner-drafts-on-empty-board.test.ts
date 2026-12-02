@@ -200,19 +200,15 @@ test(`${proof} — refused create backs off instead of relaunching every 30 minu
   assert.equal(f.state.planner?.failures, 1);
   assert.ok(f.state.planner?.nextAt, 'refused create records a backoff nextAt');
 
-  // 30, 60, and 119 minutes later: must NOT relaunch.
-  f.advance(30);
+  // 29 minutes later: must NOT relaunch during the 30-minute first-failure backoff.
+  f.advance(29);
   await f.cycle();
-  f.advance(30);
-  await f.cycle();
-  f.advance(59);
-  await f.cycle();
-  assert.equal(f.prompts.length, 1, 'does not relaunch during 2-hour backoff after first refusal');
+  assert.equal(f.prompts.length, 1, 'does not relaunch during 30-minute backoff after first refusal');
 
-  // At 120 minutes after first refusal: retries once and backs off 4 hours on second refusal.
+  // At 30 minutes after first refusal: retries once and backs off 4 hours on second refusal.
   f.advance(1);
   await f.cycle();
-  assert.equal(f.prompts.length, 2, 'retries after 2-hour backoff expires');
+  assert.equal(f.prompts.length, 2, 'retries after 30-minute backoff expires');
   assert.equal(f.state.planner?.failures, 2);
 
   // 239 minutes later: still within 4-hour backoff.

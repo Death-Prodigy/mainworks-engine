@@ -4,7 +4,7 @@ import { resourceConflicts } from '../../coordination.js';
 import { dispatchWork } from '../../master/dispatch.js';
 import { readWorkerCredential } from '../../master/config.js';
 import { atomicPrivateWrite } from '../../private-file.js';
-import { loopRestartRequestPath, readDaemonState } from '../../daemon/state.js';
+import { loopRestartRequestPath, plannerRunRequestPath, readDaemonState } from '../../daemon/state.js';
 import { trialImageKey } from '../../daemon/cycle-merge-writer.js';
 import { masterStatus } from '../master-status.js';
 import { unhandled, type MasterSession } from './session.js';
@@ -61,6 +61,17 @@ export async function operationsCommand(session: MasterSession, effects: Recover
     if (args[0] !== 'clear') throw new Error('Use master host-causes clear once the host is fixed');
     await writeFile(hostCausesClearPath(master), `${new Date().toISOString()}\n`, { mode: 0o600 });
     return print({ cleared: true, detail: 'Retries of every host cause resume on the next dispatch tick' });
+  }
+  // GY-4622: clear planner backoff and start a planner run on the next loop cycle (operator-agent only).
+  if (id === 'planner') {
+    if (args[0] !== 'run' || args.length > 1) throw new Error('Use lead planner run');
+    await agentToken(root, master, 'operatorAgent');
+    if (master.run.planner?.enabled === false) throw new Error('The planner is off; turn it back on with mainworks lead config planner=on');
+    const requestedBy = master.operatorAgent!.id;
+    const requestedAt = new Date().toISOString();
+    const file = plannerRunRequestPath(master);
+    await atomicPrivateWrite(file, { requestedAt, requestedBy });
+    return print({ requested: true, requestedBy, requestedAt, file, detail: 'Planner backoff clears and a planner run starts on the next loop cycle' });
   }
   // GY-4152, GY-4153, GY-4154: queue a typed host repair for the loop (operator-agent only).
   if (id === 'repair') {

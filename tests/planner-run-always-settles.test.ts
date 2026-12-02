@@ -88,13 +88,13 @@ test(`${proof} — a planner run whose session disappears without output leaves 
     await firstLauncher.idle();
     assert.equal(f.state.planner?.failures, 1, 'late completion from an orphaned run does not clobber settled failure');
 
-    // During the 2-hour backoff, planner does not relaunch.
-    f.advance(30);
+    // During the 30-minute first-failure backoff, planner does not relaunch.
+    f.advance(29);
     await runCycle(f.config, f.state, f.effects, f.now, secondLauncher, line => f.logs.push(line));
     assert.equal(pass, 1, 'planner respects failure backoff after a disappeared session');
 
-    // After the 2-hour backoff expires, planner runs again and clears failures when it files a draft.
-    f.advance(95);
+    // After the 30-minute backoff expires, planner runs again and clears failures when it files a draft.
+    f.advance(1);
     await runCycle(f.config, f.state, f.effects, f.now, undefined, line => f.logs.push(line));
     assert.equal(pass, 2, 'planner retries once backoff expires');
     assert.equal(f.state.planner?.failures, 0, 'successful run resets failures to 0');
