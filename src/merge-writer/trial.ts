@@ -31,7 +31,7 @@ import { shellQuote } from '../shell-quote.js';
 import { recordTestSelection, selectionCounts } from './test-selection.js';
 import { supportsCheckImages, supportsNetworkedE2e } from '../host-shim.js';
 import type { HeldSlot } from '../master/verification-slots.js';
-import { HostBusyError, HostDroppedError, isLoadTestFile, isOverloadedHost, overloadedHostReason, readShardHosts, recordHeatFallback, rereadHotHosts, shardSshSession, type ShardSshSession, runShardsOnHosts, realFreeCores, recordRemoteShardRun, remoteShardSession, shardHosts, hostableTrialCase, trialE2eOnHosts, splitLocalOnlyTests, trialImageHasBrowser, underHeatLimit, underLoadLimit, readyHost, hostNotReadyReason, type HostReading, type PlacedHost } from './remote-shards.js';
+import { HostBusyError, HostDroppedError, isBrowserTestFile, isLoadTestFile, isOverloadedHost, overloadedHostReason, readShardHosts, recordHeatFallback, rereadHotHosts, shardSshSession, type ShardSshSession, runShardsOnHosts, realFreeCores, recordRemoteShardRun, remoteShardSession, shardHosts, hostableTrialCase, trialE2eOnHosts, splitLocalOnlyTests, trialImageHasBrowser, underHeatLimit, underLoadLimit, readyHost, hostNotReadyReason, type HostReading, type PlacedHost } from './remote-shards.js';
 import { repositoryTrialImage, trialDockerfile, TrialRepositoryImageError } from './repository-trial-image.js';
 import { addressPoolsSpent, checkServiceVariables, dockerEnvironment, previewNetworkCount, startCheckServices, tcpAcceptProbe, type CheckServices } from '../compose-preview.js';
 import { diskFloorBytes, gateTrialKey, trialFileTimeoutMs, heatWaitSeconds, TrialHeatError, trialContainerFault, missingImageFault, trialLoad, trialShardLanes, trialStartOwner } from './trial-load.js';
@@ -1607,15 +1607,20 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
     const overloaded = readings.slice(1).filter(isOverloadedHost);
     for (const reading of overloaded) { const reason = overloadedHostReason(reading); reading.reason ??= reason; log.push(`[remote] skipped ${reading.name}: ${reason}`); }
     const remoteLanes = readings.slice(1).filter(readyHost).reduce((sum, reading) => sum + Math.floor(realFreeCores(reading)), 0);
-    const split = await splitLocalOnlyTests(files, file => readCheckoutFile(file), hosts.length ? { remoteBrowser: () => trialImageHasBrowser(runImage ?? trialImage(), run) } : {});
+    const fileTexts = new Map<string, Promise<string>>();
+    const readTestFile = (file: string) => { let text = fileTexts.get(file); if (!text) fileTexts.set(file, text = readCheckoutFile(file)); return text; };
+    const split = await splitLocalOnlyTests(files, readTestFile, hosts.length ? { remoteBrowser: () => trialImageHasBrowser(runImage ?? trialImage(), run) } : {});
     if (split.browserLocalOnly) log.push('browser tests stay on this machine: the trial image lacks a browser');
     const durations = await checkoutDurations(localPrepared ? worktree : null, input.root, strategy.durations, { baseTip: input.baseTip, mergeSha: input.mergeSha, selectorApproved: input.selectorApproved, run });
-    const shards: string[][] = [], pinned: boolean[] = [], load: boolean[] = [];
+    const browserSet = new Set((await Promise.all(files.map(async file => isBrowserTestFile(file, await readTestFile(file).catch(() => '')) ? file : null))).filter((file): file is string => file !== null));
+    const shards: string[][] = [], pinned: boolean[] = [], load: boolean[] = [], browser: boolean[] = [];
     for (const pool of [{ files: split.remoteable, lanes: wholeRemote ? Math.max(1, remoteLanes || trialShardLanes(cores)) : trialShardLanes(cores) + remoteLanes, local: false }, { files: split.localOnly, lanes: trialShardLanes(cores), local: true }]) {
       const loadFiles = pool.files.filter(isLoadTestFile).sort((a, b) => (durations[b] ?? 0) - (durations[a] ?? 0) || a.localeCompare(b));
-      const regularFiles = pool.files.filter(file => !isLoadTestFile(file));
-      for (const file of loadFiles) { shards.push([file]); pinned.push(pool.local); load.push(true); }
-      for (const group of input.groupSize === undefined ? shardTestFiles(regularFiles, pool.lanes, durations) : groupTestFiles(regularFiles, input.groupSize)) { shards.push(group); pinned.push(pool.local); load.push(false); }
+      const browserFiles = pool.files.filter(file => !isLoadTestFile(file) && browserSet.has(file)).sort((a, b) => (durations[b] ?? 0) - (durations[a] ?? 0) || a.localeCompare(b));
+      const regularFiles = pool.files.filter(file => !isLoadTestFile(file) && !browserSet.has(file));
+      for (const file of loadFiles) { shards.push([file]); pinned.push(pool.local); load.push(true); browser.push(false); }
+      for (const file of browserFiles) { shards.push([file]); pinned.push(pool.local); load.push(false); browser.push(true); }
+      for (const group of input.groupSize === undefined ? shardTestFiles(regularFiles, pool.lanes, durations) : groupTestFiles(regularFiles, input.groupSize)) { shards.push(group); pinned.push(pool.local); load.push(false); browser.push(false); }
     }
     const slots = await import('../master/verification-slots.js'), slotsDirectory = input.slotsDirectory ?? setting(slots.slotsDirectoryVariable);
     const { lanes, breadth } = trialShardBreadth(wholeRemote ? wholeRemote.reading.cores : cores, shards.length, wholeRemote ? null : await trialAffordableFiles(input.memory));
@@ -1683,13 +1688,13 @@ export async function runTrialAttempt(input: RunTrialInput): Promise<TrialRun> {
         return { name: host, remote: host, reading, room: Math.min(byShare, hostShare(host)) };
       })];
       const placement = await (async () => {
-        if (!wholeRemote) return runShardsOnHosts({ count: shards.length, hosts: placed, breadth, pinned, load, stopped: () => stopped !== null, run: (host, index) => shard(index, host.remote) });
+        if (!wholeRemote) return runShardsOnHosts({ count: shards.length, hosts: placed, breadth, pinned, load, browser, stopped: () => stopped !== null, run: (host, index) => shard(index, host.remote) });
         const remoteIndices = shards.map((_, index) => index).filter(index => !pinned[index]);
         const localIndices = shards.map((_, index) => index).filter(index => pinned[index]);
         const ran: string[] = [], droppedHosts = new Set<string>();
         let queuedWhileIdle = 0;
         const runSubset = (indices: number[], subsetHosts: PlacedHost<string>[], useRemote: boolean) =>
-          runShardsOnHosts({ count: indices.length, hosts: subsetHosts, breadth, load: indices.map(index => load[index]!), stopped: () => stopped !== null, run: (host, pos) => shard(indices[pos]!, useRemote ? host.remote : undefined) });
+          runShardsOnHosts({ count: indices.length, hosts: subsetHosts, breadth, load: indices.map(index => load[index]!), browser: indices.map(index => browser[index]!), stopped: () => stopped !== null, run: (host, pos) => shard(indices[pos]!, useRemote ? host.remote : undefined) });
         const runLocalSubset = async (indices: number[], build: boolean) => {
           if (!indices.length) return;
           await runLocalFallback(build, async () => {
