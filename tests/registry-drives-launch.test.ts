@@ -5,7 +5,6 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { FleetClient, FleetSelection } from '../src/fleet.js';
 import { accountLaunch, selectAccount } from '../src/master/environments.js';
 import { loadMasterConfig, saveProducerProfile, setupMaster } from '../src/master/config.js';
 import { type MasterConfig } from '../src/master/profiles.js';
@@ -14,9 +13,9 @@ import { assertLaunchable, launchPlan, requestPlaceholder } from '../src/harness
 import { launchCommand, launchDelivery, writeLaunchFiles } from '../src/master/launch.js';
 import { runtimeAdapter } from '../src/master/runtimes.js';
 import type { Work } from '../src/model.js';
-import { applyRegistryMutation } from '../src/model-boundary/registry.js';
-import { chooseSession, emptyRegistry, proposedRuntimes, supersededByRequest, type AgentRegistry, type FleetSession, type RegistryMutation } from '../src/model/registry.js';
+import { proposedRuntimes } from '../src/model/registry.js';
 import { clearRuns } from '../src/runner/registry.js';
+import { memoryRegistry as createMemoryRegistry } from './helpers/registry-fixture.js';
 import { startedAtOnce } from './helpers/launch-shell.js';
 import type { FilesystemProbe } from '../src/install/worktree-root.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -41,25 +40,7 @@ const scratch = await realpath(await temporaryDirectory('registry-launch'));
 after(async () => { clearRuns(); });
 
 /** The control plane's registry, in memory: mutations and choices through the same functions the server runs. */
-function memoryRegistry(host: string) {
-  let registry: AgentRegistry = emptyRegistry();
-  const at = () => new Date().toISOString();
-  const mutate = (kind: RegistryMutation, input: unknown) => { registry = applyRegistryMutation(registry, kind, input, { actor: 'operator', at: at() }).registry; return registry.revision; };
-  const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    select: async request => {
-      for (const superseded of supersededByRequest(registry, request)) Object.assign(superseded, { endedAt: at(), endReason: 'superseded' });
-      const choice = chooseSession(registry, request, Date.now());
-      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision } satisfies FleetSelection;
-      const session: FleetSession = { id: crypto.randomUUID(), role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host, work: request.work, principal: request.principal, group: request.group,
-        selectedAt: at(), selectedBy: 'coordinator', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-      registry.sessions.push(session); registry.revision++;
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-    },
-    end: async (id, reason) => { const session = registry.sessions.find(entry => entry.id === id); if (session && !session.endedAt) Object.assign(session, { endedAt: at(), endReason: reason }); },
-  };
-  return { client, mutate, current: () => registry };
-}
+const memoryRegistry = (_host: string) => createMemoryRegistry(undefined, { supersede: true, fold: false });
 
 async function installation() {
   const root = join(scratch, `repository-${crypto.randomUUID().slice(0, 8)}`), credentials = join(root, '..', `credentials-${crypto.randomUUID().slice(0, 8)}`);

@@ -24,9 +24,9 @@ import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { hostname } from 'node:os';
-import type { FleetClient, FleetProbe } from '../src/fleet.js';
-import { applyRegistryMutation } from '../src/model-boundary/registry.js';
-import { chooseSession, emptyRegistry, foldObservations, proposedRuntimes, type AgentRegistry, type FleetRoleName, type FleetSession } from '../src/model/registry.js';
+import type { FleetProbe } from '../src/fleet.js';
+import { proposedRuntimes, type FleetRoleName } from '../src/model/registry.js';
+import { memoryRegistry } from './helpers/registry-fixture.js';
 import { workFixture } from './helpers/work-fixture.js';
 import { patchEnv } from './helpers/env.js';
 
@@ -37,27 +37,13 @@ import { patchEnv } from './helpers/env.js';
  * quota) before it chooses, so a spent or logged-out account is passed over with its reason.
  */
 function homeRegistry(accounts: { name: string; kind: string; home: string | null }[], roles: Partial<Record<FleetRoleName, string[]>>, host = hostname()) {
-  const at = new Date().toISOString();
-  let registry: AgentRegistry = applyRegistryMutation(emptyRegistry(), 'apply', {
+  const mem = memoryRegistry(undefined, { actor: 'master' });
+  mem.mutate('apply', {
     runtimes: proposedRuntimes.filter(runtime => accounts.some(account => account.kind === runtime.name)), models: [{ name: 'default', id: null }],
     accounts: accounts.map(account => ({ name: account.name, runtime: account.kind, model: 'default', credential: { host, home: account.home } })),
     roles: Object.entries(roles).map(([name, names]) => ({ name, accounts: names, concurrency: 4 })), reason: 'fixture',
-  }, { actor: 'operator', at }).registry;
-  const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    select: async request => {
-      foldObservations(registry, request, { actor: 'master', at: new Date().toISOString() });
-      const choice = chooseSession(registry, request, Date.now());
-      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision };
-      const session: FleetSession = { id: `session-${registry.sessions.length + 1}`, role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host: request.host,
-        work: request.work, principal: request.principal, group: request.group, selectedAt: at, selectedBy: 'master', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-      registry = { ...registry, sessions: [...registry.sessions, session] };
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-    },
-    end: async (id, reason) => { registry = { ...registry, sessions: registry.sessions.map(session => session.id === id && !session.endedAt ? { ...session, endedAt: new Date().toISOString(), endReason: reason } : session) }; },
-    observe: async () => ({ revision: registry.revision }),
-  };
-  return client;
+  });
+  return mem.client;
 }
 
 // Each test is named for the proof it produces: integration:agent-env-discovery,

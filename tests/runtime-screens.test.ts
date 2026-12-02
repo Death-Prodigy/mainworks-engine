@@ -13,9 +13,9 @@ import { type HerdrAgent } from '../src/master/herdr.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
 import { runtimeAdapter } from '../src/master/runtimes.js';
 const opencodeScreen = runtimeAdapter('opencode')!.screen!;
-import { applyRegistryMutation } from '../src/model-boundary/registry.js';
-import { chooseSession, emptyRegistry, proposedRuntimes, type AgentRegistry, type FleetSession } from '../src/model/registry.js';
+import { proposedRuntimes } from '../src/model/registry.js';
 import type { FleetClient, FleetProbe } from '../src/fleet.js';
+import { memoryRegistry } from './helpers/registry-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -144,24 +144,13 @@ async function installed() {
  * item's reservation until its work ends.
  */
 function workerRegistry(host: string): FleetProbe {
-  let registry: AgentRegistry = applyRegistryMutation(emptyRegistry(), 'apply', { runtimes: proposedRuntimes.filter(runtime => ['opencode', 'claude'].includes(runtime.name))
+  const mem = memoryRegistry(undefined, { now: () => clock, actor: 'master' });
+  mem.mutate('apply', { runtimes: proposedRuntimes.filter(runtime => ['opencode', 'claude'].includes(runtime.name))
     .map(runtime => runtime.name === 'claude' ? { ...runtime, launch: { ...runtime.launch, args: [...runtime.launch.args, '--setting-sources', 'user'] } } : runtime),
     models: [{ name: 'glm', id: 'zai-coding-plan/glm-5' }, { name: 'opus', id: 'claude-opus-5' }],
     accounts: [{ name: 'opencode-a', runtime: 'opencode', model: 'glm', credential: { host, home: null } }, { name: 'claude-b', runtime: 'claude', model: 'opus', credential: { host, home: null } }],
-    roles: [{ name: 'worker', accounts: ['opencode-a', 'claude-b'], concurrency: 4 }], reason: 'fixture' }, { actor: 'operator', at }).registry;
-  const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    select: async request => {
-      const choice = chooseSession(registry, request, clock);
-      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision };
-      const session: FleetSession = { id: `session-${registry.sessions.length + 1}`, role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host: request.host, work: request.work, principal: request.principal, group: request.group,
-        selectedAt: at, selectedBy: 'master', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-      registry = { ...registry, sessions: [...registry.sessions, session] };
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-    },
-    end: async (id, reason) => { registry = { ...registry, sessions: registry.sessions.map(session => session.id === id ? { ...session, endedAt: at, endReason: reason } : session) }; },
-  };
-  return { registry: client, quota: false, cacheMs: 0 };
+    roles: [{ name: 'worker', accounts: ['opencode-a', 'claude-b'], concurrency: 4 }], reason: 'fixture' });
+  return { registry: mem.client, quota: false, cacheMs: 0 };
 }
 
 test('unit:start-failure-fallback-visible — a launch whose preferred account\'s run exits at once falls back to the profile\'s next account and the dispatch record and master status name both; three consecutive failures raise one attention item naming the account and runtime', async () => {
@@ -215,26 +204,23 @@ test('unit:start-failure-fallback-visible — a worker role the agent registry d
   await clearAccountStartFailures(master, 'opencode-a');
   // The registry's worker role prefers opencode-a, then claude-b, and ignores the profile's own
   // `accounts`, which this profile does not list at all (docs/onboarding.md: `master registry role set worker …`).
-  const host = master.hostId ?? 'unknown-host', context = { actor: 'operator', at };
-  let registry: AgentRegistry = applyRegistryMutation(emptyRegistry(), 'apply', { runtimes: proposedRuntimes.filter(runtime => ['opencode', 'claude'].includes(runtime.name))
+  const host = master.hostId ?? 'unknown-host';
+  const mem = memoryRegistry(undefined, { now: () => clock, actor: 'master' });
+  mem.mutate('apply', { runtimes: proposedRuntimes.filter(runtime => ['opencode', 'claude'].includes(runtime.name))
     .map(runtime => runtime.name === 'claude' ? { ...runtime, launch: { ...runtime.launch, args: [...runtime.launch.args, '--setting-sources', 'user'] } } : runtime),
     models: [{ name: 'glm', id: 'zai-coding-plan/glm-5' }, { name: 'opus', id: 'claude-opus-5' }],
     accounts: [{ name: 'opencode-a', runtime: 'opencode', model: 'glm', credential: { host, home: null } }, { name: 'claude-b', runtime: 'claude', model: 'opus', credential: { host, home: null } }],
-    roles: [{ name: 'worker', accounts: ['opencode-a', 'claude-b'], concurrency: 4 }], reason: 'fixture' }, context).registry;
+    roles: [{ name: 'worker', accounts: ['opencode-a', 'claude-b'], concurrency: 4 }], reason: 'fixture' });
   const chosen: string[] = [], ended: [string, string][] = [];
   const client: FleetClient = {
-    document: async () => structuredClone(registry),
+    ...mem.client,
     select: async request => {
       // A registry that predates the request's `exclude` (GY-1746) chooses the failed account again: the launcher's own guard still ends the dispatch.
-      const choice = chooseSession(registry, { ...request, exclude: [] }, clock);
-      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision };
-      const session: FleetSession = { id: `session-${chosen.length + 1}`, role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host: request.host, work: request.work, principal: request.principal, group: request.group,
-        selectedAt: at, selectedBy: 'master', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-      registry = { ...registry, sessions: [...registry.sessions, session] };
-      chosen.push(choice.account.name);
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
+      const result = await mem.client.select({ ...request, exclude: [] });
+      if (result.account) chosen.push(result.account.name);
+      return result;
     },
-    end: async (id, reason) => { ended.push([id, reason]); registry = { ...registry, sessions: registry.sessions.map(session => session.id === id ? { ...session, endedAt: at, endReason: reason } : session) }; },
+    end: async (id, reason, outcome) => { ended.push([id, reason]); return mem.client.end(id, reason, outcome); },
   };
   const managed: WorkerProfile = { ...profile, name: 'registry-worker', accounts: undefined }, probe: FleetProbe = { registry: client };
   let claims = 0;

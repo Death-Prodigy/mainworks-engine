@@ -9,7 +9,8 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { checkAccountLive, selectFleetSession, type FleetClient } from '../src/fleet.js';
 import { hostAccountsVariable } from '../src/host-accounts.js';
 import { applyRegistryMutation } from '../src/model-boundary/registry.js';
-import { chooseSession, emptyRegistry, fleetView, foldObservations, proposedRuntimes, type AgentRegistry } from '../src/model/registry.js';
+import { emptyRegistry, fleetView, foldObservations, proposedRuntimes, type AgentRegistry } from '../src/model/registry.js';
+import { memoryRegistry } from './helpers/registry-fixture.js';
 import { smokeRegistryAccount } from '../src/runner/roles.js';
 import { wrongModelAttention } from '../src/cli/master-status.js';
 import { AccountAvailability } from '../web/pages/workers.js';
@@ -51,16 +52,11 @@ test('e2e:wrong-model-is-caught — a live check on another model marks the acco
 
   // The next launch is not offered it.
   let offered: string | null = null;
+  const mem = memoryRegistry(registry);
   const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    select: async request => {
-      foldObservations(registry, request, { actor: 'coordinator', at: new Date().toISOString() });
-      const choice = chooseSession(registry, request, Date.now());
-      offered = choice.account?.name ?? null;
-      return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision };
-    },
-    end: async () => {},
-  } as FleetClient;
+    ...mem.client,
+    select: async request => { const result = await mem.client.select(request); offered = result.account?.name ?? null; return result; },
+  };
   const config = { hostId: 'host', url: 'https://graphyard.example', credentialFile: join(scratch, 'credential'), repository: 'owner/project' } as MasterConfig;
   await assert.rejects(selectFleetSession(config, 'worker', { name: 'worker' }, { registry: client, quota: false, opencodeAuth: null, opencodeModels: null }), /opencode-a is broken: it ran on big-pickle, not zai-coding-plan\/glm-5\.3/);
   assert.equal(offered, null);

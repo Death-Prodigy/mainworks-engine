@@ -13,8 +13,8 @@ import { dispatchWork } from '../src/master/dispatch.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
 import type { FleetClient } from '../src/fleet.js';
-import { applyRegistryMutation } from '../src/model-boundary/registry.js';
-import { chooseSession, emptyRegistry, proposedRuntimes, type AgentRegistry, type FleetSession } from '../src/model/registry.js';
+import { proposedRuntimes } from '../src/model/registry.js';
+import { memoryRegistry } from './helpers/registry-fixture.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { recordedRuns } from './helpers/headless-runs.js';
@@ -33,25 +33,19 @@ async function fixture() {
   await writeFile(credentialFile, 'worker-token-'.padEnd(40, 'x'), { mode: 0o600 });
   await mkdir(dirname(master.credentialFile), { recursive: true });
   const profile: WorkerProfile = { name: 'claude-worker', principal: 'graphyard-worker-1', agentName: 'eng-claude', mode: 'launch', kind: 'claude', credentialFile, agentArgs: [], approvals: 'auto', environment: {} };
-  let registry: AgentRegistry = applyRegistryMutation(emptyRegistry(), 'apply', { runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'), models: [{ name: 'opus', id: 'claude-opus-5' }],
+  const mem = memoryRegistry();
+  mem.mutate('apply', { runtimes: proposedRuntimes.filter(runtime => runtime.name === 'claude'), models: [{ name: 'opus', id: 'claude-opus-5' }],
     accounts: [{ name: 'claude-a', runtime: 'claude', model: 'opus', credential: { host: hostId, home: null } }, { name: 'claude-b', runtime: 'claude', model: 'opus', credential: { host: hostId, home: null } }],
-    roles: [{ name: 'worker', accounts: ['claude-a', 'claude-b'], concurrency: 4 }], reason: 'fixture' }, { actor: 'operator', at: new Date().toISOString() }).registry;
+    roles: [{ name: 'worker', accounts: ['claude-a', 'claude-b'], concurrency: 4 }], reason: 'fixture' });
   // An account marked limited is one the registry passes over, as it does a spent quota.
   const limited = new Set<string>();
   const client: FleetClient = {
-    document: async () => structuredClone(registry),
-    select: async request => {
-      const choice = chooseSession(registry, { ...request, exclude: [...request.exclude ?? [], ...limited] }, Date.now());
-      if (!choice.account) return { selected: false, reason: choice.reason, skipped: choice.skipped, session: null, account: null, runtime: null, model: null, revision: registry.revision };
-      const session: FleetSession = { id: `session-${registry.sessions.length + 1}`, role: request.role, account: choice.account.name, runtime: choice.runtime.name, model: choice.model.name, host: request.host, work: request.work, principal: request.principal, group: request.group,
-        selectedAt: new Date().toISOString(), selectedBy: 'master', reason: choice.reason, skipped: choice.skipped, endedAt: null, endReason: null };
-      registry = { ...registry, sessions: [...registry.sessions, session] };
-      return { selected: true, reason: choice.reason, skipped: choice.skipped, session, account: choice.account, runtime: choice.runtime, model: choice.model, policy: choice.policy, revision: registry.revision };
-    },
+    ...mem.client,
+    select: request => mem.client.select({ ...request, exclude: [...request.exclude ?? [], ...limited] }),
     // Every session ends with its attempt, so each dispatch chooses the role's first free account.
     end: async () => {},
   };
-  const endSessions = () => { registry = { ...registry, sessions: [] }; };
+  const endSessions = () => { mem.current().sessions = []; };
   /** Dispatch `work` as attempt `epoch` in its own worktree; `release` records any claim given back. */
   const dispatch = async (work: any, epoch: number, claim?: () => Promise<Work>) => {
     endSessions();
