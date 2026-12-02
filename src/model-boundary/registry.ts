@@ -135,6 +135,8 @@ export const rolePolicySchema = z.object({
   tools: z.array(z.string().trim().min(1).max(200).refine(value => !value.includes(','), 'One tool per entry').refine(notSecret, 'A tool is a name, never a credential')).max(100).default([]),
   /** A registered model this role runs instead of each account's own; null keeps the account's. */
   model: entryName.nullable().default(null),
+  /** Owner opt-in: a fresh Codex reviewer principal may share the completed builder's login. */
+  separateCodexReview: z.boolean().optional(),
 }).strict();
 export const roleSchema = z.object({
   name: z.enum(fleetRoles), // Active assignments only; the ledger retains historical roles.

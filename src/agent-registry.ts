@@ -8,7 +8,7 @@ import { advisoryLocks } from './store/locks.js';
 import { unownedFamilySql } from './store/tables/work.js';
 import { accountIneligibility, fleetRoles, RegistryError, chooseSession, emptyRegistry, fleetView, foldObservations, liveSessions, endRegistrySession, runOutcomes, refusalHistoryLimit, settleSessions, type AgentRegistry as RegistryDocument, type FleetSession, type RegistryMutation } from './model/registry.js';
 import { applyRegistryMutation, registryMutationSchemas, observationRequestSchema, selectionRequestSchema } from './model-boundary/registry.js';
-import { implementerAccount, implementerProvider, type ReviewDiversity } from './model/review-diversity.js';
+import { implementerAccount, implementerPrincipal, implementerProvider, type ReviewDiversity } from './model/review-diversity.js';
 import { recordSessionModel, requestLimitNoticeCheck } from './model/account-quota.js';
 
 /**
@@ -323,7 +323,7 @@ export class AgentRegistry {
     const work = ledger.length ? null : (await db.query('SELECT w.document FROM work_index i JOIN work_items w ON w.id = i.id WHERE i.key = $1', [request.work])).rows[0]?.document;
     const provider = implementerProvider(registry, request.work, ledger, work?.lastAssignment);
     const account = implementerAccount(registry, request.work, ledger);
-    return provider || account ? { work: request.work, provider, account } : null;
+    return provider || account ? { work: request.work, provider, account, principal: implementerPrincipal(registry, request.work, ledger) } : null;
   }
 
   /** An executor whose launch failed gives the session back at once instead of waiting out the grace. */

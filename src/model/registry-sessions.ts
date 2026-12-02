@@ -281,7 +281,7 @@ export const roleLimit = (role: { name: string; accounts: readonly string[]; con
  * registry account the role can run on serves, the choice naming the failover (GY-3092); the role
  * is refused only when no account in the registry can serve it.
  */
-export function chooseSession(registry: AgentRegistry, request: Pick<SelectionRequest, 'role' | 'host'> & Partial<Pick<SelectionRequest, 'prefer' | 'exclude' | 'group' | 'work' | 'hostSessions'>>, now: number, diversity: ReviewDiversity | null = null): SessionChoice | SessionRefusal {
+export function chooseSession(registry: AgentRegistry, request: Pick<SelectionRequest, 'role' | 'host'> & Partial<Pick<SelectionRequest, 'prefer' | 'exclude' | 'group' | 'work' | 'hostSessions' | 'principal'>>, now: number, diversity: ReviewDiversity | null = null): SessionChoice | SessionRefusal {
   const role = registry.roles.find(entry => entry.name === request.role && fleetRoles.includes(entry.name));
   if (!role) return { account: null, reason: `role ${request.role} is not configured in the agent registry`, skipped: [] };
   if (!role.accounts.length) return { account: null, reason: `role ${request.role} names no account`, skipped: [] };
@@ -294,6 +294,7 @@ export function chooseSession(registry: AgentRegistry, request: Pick<SelectionRe
   if (occupied) return { account: null, skipped: [], reason: `role ${role.name} already reserved for ${occupied.work ?? occupied.principal}` };
   const skipped: SessionSkip[] = [], diverse = role.name === 'reviewer' ? diversity : null, others: SessionSkip[] = [], busy: SessionSkip[] = [], order = workerOrder(registry, role, request.prefer ?? null);
   let fallback: { account: FleetAccount; index: number; skip: SessionSkip } | null = null; const shared = new Set<SessionSkip>();
+  let separateCodex: { account: FleetAccount; index: number } | null = null;
   const chosen = (account: FleetAccount, index: number, passed: SessionSkip[], note: string): SessionChoice => {
     // The role's policy names the model its sessions run, where it names one; else the account's own.
     const policy = rolePolicy(role), runtime = registry.runtimes.find(entry => entry.name === account.runtime)!;
@@ -314,14 +315,23 @@ export function chooseSession(registry: AgentRegistry, request: Pick<SelectionRe
     const foreign = request.hostSessions?.filter(entry => entry.account === name) ?? [];
     // An unsupported runtime stored before the refusal existed is passed over with its reason, never launched.
     const isBuilder = !!diverse?.account && name === diverse.account;
+    const separate = isBuilder && role.policy?.separateCodexReview === true
+      && registry.runtimes.find(runtime => runtime.name === account?.runtime)?.launch.kind === 'codex'
+      && !!request.principal && !!diverse?.principal && request.principal !== diverse.principal
+      && !liveSessions(registry).some(session => session.role === 'worker' && session.work === diverse.work);
     const refusal = request.exclude?.includes(name) ? `${name} already failed to start a session under this dispatch`
-      : isBuilder && !diverse?.provider ? `${name} built ${diverse!.work}`
+      : isBuilder && !separate && !diverse?.provider ? `${name} built ${diverse!.work}`
       : account ? accountIneligibility(registry, account, now, request.host, { hostSessions: foreign }) ?? roleIneligibility(account, role.name, now) ?? roleRuntimeRefusal(registry, account, role.name) ?? roleUnsupported(registry, role, name) : `${name} is not a registered account`;
     const differs = !!diverse?.provider && !!account && accountProvider(registry, account) !== diverse.provider;
     if (refusal) {
       skipped.push({ account: name, reason: refusal });
       if (differs) others.push({ account: name, reason: refusal });
       if (differs && account!.maxSessions !== null && !accountIneligibility(registry, { ...account!, maxSessions: null }, now, request.host) && !roleIneligibility(account!, role.name, now) && !roleRuntimeRefusal(registry, account!, role.name)) busy.push({ account: name, reason: refusal });
+      continue;
+    }
+    if (separate) {
+      separateCodex ??= { account: account!, index: order.indexOf(name) };
+      skipped.push({ account: name, reason: `${name} built ${diverse!.work}; a separate Codex session is the last fallback` });
       continue;
     }
     if (diverse?.provider && !differs) {
@@ -339,6 +349,7 @@ export function chooseSession(registry: AgentRegistry, request: Pick<SelectionRe
   if (diverse?.provider && busy.length) return { account: null, skipped, reason: busyDifferentProvider(role.name, diverse, busy) };
   for (const list of [skipped, others, busy]) list.sort((first, second) => { const a = order.indexOf(first.account), b = order.indexOf(second.account); return (a < 0 ? 1 : 0) - (b < 0 ? 1 : 0) || a - b; }); // the skips read in the role's own preference order, whatever the plan spread made of the trial, a fleet account that served no role trailing (GY-2943, GY-3092)
   if (fallback) return chosen(fallback.account, fallback.index, skipped.filter((entry, at) => at < skipped.indexOf(fallback!.skip) || !shared.has(entry)), `; ${sameProviderFallback(diverse!, others)}`);
+  if (separateCodex) return chosen(separateCodex.account, separateCodex.index, skipped.filter(entry => entry.account !== separateCodex!.account.name), `; owner-enabled separate Codex review session for ${request.principal}, distinct from builder ${diverse!.principal}; login and quota remain shared`);
   return { account: null, skipped, reason: `no eligible account for ${role.name}: ${skipped.map(entry => entry.reason).join('; ')}` };
 }
 

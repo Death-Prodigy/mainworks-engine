@@ -42,6 +42,37 @@ const diversity = (provider: string): ReviewDiversity => ({ work: 'GY-9', provid
 /** Imported per test, so a tree without the module fails each proof as a test case rather than the file at load. */
 const diversityModule = () => import('../src/model/review-diversity.js');
 
+test('single-account Codex review requires owner opt-in, a distinct principal and a finished builder', () => {
+  const fleet = registry({ reviewer: ['codex-a'] }, [
+    { name: 'claude-a', enabled: false }, { name: 'claude-b', enabled: false }, { name: 'codex-b', enabled: false },
+  ]);
+  const request = { role: 'reviewer' as const, host: HOST, work: 'GY-9', principal: 'independent-reviewer' };
+  const built = { work: 'GY-9', provider: 'codex', account: 'codex-a', principal: 'builder' };
+  assert.equal(chooseSession(fleet, request, now, built).account, null, 'existing account isolation remains the default');
+  fleet.roles[0]!.policy = { args: [], tools: [], model: null, separateCodexReview: true };
+  const choice = chooseSession(fleet, request, now, built);
+  assert.equal(choice.account?.name, 'codex-a');
+  assert.match(choice.reason, /distinct from builder builder; login and quota remain shared/);
+  assert.equal(chooseSession(fleet, { ...request, principal: 'builder' }, now, built).account, null, 'builder cannot review itself');
+  assert.equal(chooseSession(fleet, { ...request, principal: null }, now, built).account, null, 'anonymous review is refused');
+  assert.equal(chooseSession(fleet, request, now, { ...built, principal: null }).account, null, 'unknown builder is not treated as independent');
+  fleet.sessions = [session('worker', 'codex-a', 'GY-9', iso(-1000), { principal: 'builder' })];
+  assert.equal(chooseSession(fleet, request, now, built).account, null, 'review waits until implementation ends');
+  fleet.sessions[0]!.endedAt = iso(-500);
+  assert.equal(chooseSession(fleet, request, now, built).account?.name, 'codex-a');
+  fleet.accounts.find(account => account.name === 'codex-a')!.quota.state = 'exhausted';
+  fleet.accounts.find(account => account.name === 'codex-a')!.quota.source = 'operator';
+  assert.equal(chooseSession(fleet, request, now, built).account, null, 'sharing a login does not bypass quota');
+});
+
+test('single-account Codex fallback still prefers a different eligible account', () => {
+  const fleet = registry({ reviewer: ['codex-a', 'codex-b'] }, [{ name: 'claude-a', enabled: false }, { name: 'claude-b', enabled: false }]);
+  fleet.roles[0]!.policy = { args: [], tools: [], model: null, separateCodexReview: true };
+  const choice = chooseSession(fleet, { role: 'reviewer', host: HOST, work: 'GY-9', principal: 'reviewer' }, now,
+    { work: 'GY-9', provider: 'codex', account: 'codex-a', principal: 'builder' });
+  assert.equal(choice.account?.name, 'codex-b');
+});
+
 test('unit:implementer-provider-resolved — account, retained session, ledger session, last assignment, unknown', async () => {
   const { accountProvider, implementerProvider } = await diversityModule();
   const fleet = registry({ reviewer: ['claude-a'] });

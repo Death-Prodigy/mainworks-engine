@@ -173,7 +173,7 @@ export async function registryCommand(master: Pick<MasterConfig, 'hostId'> & Par
     return api.write('agent-registry/accounts', { account, reason: values.reason });
   }
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { reason: { type: 'string' }, concurrency: { type: 'string' },
-    arg: { type: 'string', multiple: true }, tool: { type: 'string', multiple: true }, model: { type: 'string' }, 'clear-policy': { type: 'boolean' } } });
+    arg: { type: 'string', multiple: true }, tool: { type: 'string', multiple: true }, model: { type: 'string' }, 'clear-policy': { type: 'boolean' }, 'separate-codex-review': { type: 'boolean' } } });
   const [name, list] = positionals;
   if (!(fleetRoles as readonly string[]).includes(name ?? '') || !values.reason) throw new Error(`Use master registry role set ${fleetRoles.join('|')} ACCOUNT[,ACCOUNT…] [--concurrency N] [--arg=A]… [--tool T]… [--model M] [--clear-policy] --reason REASON`);
   const existing = current.roles.find(role => role.name === name);
@@ -182,9 +182,11 @@ export async function registryCommand(master: Pick<MasterConfig, 'hostId'> & Par
   if (!accounts || concurrency === undefined) throw new Error(`${name} is a new role; name its accounts in preference order and its --concurrency`);
   // The policy is changed only where a flag names it; --clear-policy starts it from empty. `--model none` drops the override.
   const base = values['clear-policy'] ? emptyRolePolicy() : rolePolicy(existing);
+  if (values['separate-codex-review'] && name !== 'reviewer') throw new Error('--separate-codex-review applies only to the reviewer role');
   const policy = { ...base, ...defined({ args: values.arg, tools: values.tool?.flatMap(entry => entry.split(',').map(tool => tool.trim()).filter(Boolean)), model: values.model === undefined ? undefined : values.model === 'none' ? null : values.model }) };
+  if (values['separate-codex-review']) policy.separateCodexReview = true;
   if (name === 'worker') await smokeNewPiWorkers(master.hostId, current, accounts.filter(account => !existing?.accounts.includes(account)), options.smoke ?? (account => smokePiWorker(master, account)));
-  const empty = !policy.args.length && !policy.tools.length && policy.model === null;
+  const empty = !policy.args.length && !policy.tools.length && policy.model === null && !policy.separateCodexReview;
   return api.write('agent-registry/roles', { role: { name, accounts, concurrency, ...(empty && !existing?.policy ? {} : { policy }) }, reason: values.reason });
 }
 

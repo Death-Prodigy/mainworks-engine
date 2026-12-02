@@ -25,7 +25,7 @@ export function sessionProvider(registry: Pick<AgentRegistry, 'models' | 'runtim
   return modelProvider(registry, session.model) ?? (account ? accountProvider(registry, account) : runtimeProvider(registry, session.runtime));
 }
 
-type WorkerSession = Pick<FleetSession, 'role' | 'work' | 'account' | 'model' | 'runtime' | 'selectedAt'>;
+type WorkerSession = Pick<FleetSession, 'role' | 'work' | 'account' | 'model' | 'runtime' | 'selectedAt'> & { principal?: string | null };
 const newest = (sessions: readonly WorkerSession[], key: string) => sessions
   .filter(session => session.role === 'worker' && session.work === key)
   .sort((a, b) => Date.parse(b.selectedAt) - Date.parse(a.selectedAt))[0];
@@ -47,8 +47,12 @@ export function implementerAccount(registry: Pick<AgentRegistry, 'sessions'>, ke
   return (newest(registry.sessions, key) ?? newest(ledger, key))?.account ?? null;
 }
 
+export function implementerPrincipal(registry: Pick<AgentRegistry, 'sessions'>, key: string, ledger: readonly WorkerSession[] = []): string | null {
+  return (newest(registry.sessions, key) ?? newest(ledger, key))?.principal ?? null;
+}
+
 /** What a reviewer choice knows about the item it reviews: its key, the provider that implemented it, and the builder account. */
-export interface ReviewDiversity { work: string; provider: string | null; account?: string | null }
+export interface ReviewDiversity { work: string; provider: string | null; account?: string | null; principal?: string | null }
 
 /** The skip recorded for an eligible account passed over because it shares the implementer's provider. */
 export const sharedProviderSkip = (account: string, diversity: ReviewDiversity): SessionSkip =>
