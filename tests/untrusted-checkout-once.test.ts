@@ -8,7 +8,8 @@ import { checkoutTrustKey, runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { encodeLoopCheckoutTrust, loopCheckoutTrust } from '../src/model/loop-presence.js';
 import { setupChecklist } from '../src/model/setup-checklist.js';
-import { runUp, upExitCodes, upRequestFromArgs, upStateFile, type UpDependencies, type UpEvent } from '../src/up.js';
+import { runUp, upExitCodes, upRequestFromArgs, upStateFile, type UpEvent } from '../src/up.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
 import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { useTestStore } from './helpers/test-store.js';
@@ -86,16 +87,11 @@ test('unit:tests/untrusted-checkout-once.test.ts — up stops at the harness ste
     serving: { onboarding: { onboarded: true, fault: null, features: [] } },
     setup: { loop: true },
   };
-  const dependencies: UpDependencies = {
-    root: checkout, emit: event => events.push(event), now: Date.now, sleep: async () => {},
-    serverUrl: async () => 'http://127.0.0.1:4310', masterToken: async () => 't'.repeat(40), status: async () => green,
-    publishOnboarding: async () => null,
-    // GY-4123: the earlier steps' real results answer (the plane, the repository, the operator's credential).
-    controlPlaneAnswers: async () => true, operatorToken: async () => 'a'.repeat(40),
-    gh: async () => ({ code: 0, stdout: '{}' }), git: async () => ({ code: 0, stdout: '', stderr: '' }),
+  const dependencies = upDependenciesFixture(checkout, {
+    events, status: async () => green, controlPlaneAnswers: async () => true,
     checkoutTrust: async root => checkoutTrustRefusals(root, fleet([{ name: 'master', accounts: ['claude-a', 'claude-b'], policy: { args: [] } }]), host),
     async cli(args) { calls.push(args); return { code: 0, stdout: '{}' }; },
-  };
+  });
   const request = upRequestFromArgs(['--repo', 'owner/untrusted-checkout']);
   const stopped = await runUp(request, dependencies);
   assert.equal(stopped.exitCode, upExitCodes.prerequisite, 'the stop asks a person, it is not a failed command');

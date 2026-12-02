@@ -6,8 +6,9 @@ import { buildPlan, installRequestFromArgs, prepareInstall, type InstallSession 
 import { freeLoopbackPort, loopbackPortFree, type LocalSupervisor } from '../src/install/local.js';
 import { installRecordSchema, writeInstallRecord } from '../src/install/secrets.js';
 import { installCommands } from '../src/cli/install.js';
-import { runUp, upRequestFromArgs, type UpDependencies } from '../src/up.js';
+import { runUp, upRequestFromArgs } from '../src/up.js';
 import { listen } from './helpers/http-server.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
 import { harness } from './install-harness.js';
 
 const foreground = (): LocalSupervisor => ({ systemd: null, reason: 'test host', systemctl: async () => { throw new Error('no systemd'); }, detach: async () => { throw new Error('a plan starts nothing'); }, kill: async () => {} });
@@ -36,11 +37,8 @@ test('unit:tests/up-free-port.test.ts — a local plan picks a free port when 43
     assert.equal(request.port, 4399);
     const calls: string[][] = [];
     const planned: number[] = [];
-    const dependencies: UpDependencies = {
-      root: fixture.root, emit: () => {}, now: Date.now, sleep: async () => {},
-      serverUrl: async () => null, masterToken: async () => null, status: async () => null,
-      publishOnboarding: async () => null,
-      gh: async () => ({ code: 0, stdout: '{}' }), git: async () => ({ code: 0, stdout: '' }),
+    const dependencies = upDependenciesFixture(fixture.root, {
+      serverUrl: async () => null, masterToken: async () => null,
       async cli(args) {
         calls.push(args);
         if (args[0] !== 'install' || !args.includes('--plan')) return { code: 1, stdout: '', stderr: 'stop after the plan' };
@@ -48,7 +46,7 @@ test('unit:tests/up-free-port.test.ts — a local plan picks a free port when 43
         planned.push(await plannedPort(await prepareInstall(fixture.root, inputs, deps, 'plan')));
         return { code: 1, stdout: '', stderr: 'stop after the plan' };
       },
-    };
+    });
     await runUp(request, dependencies);
     const install = calls.find(args => args[0] === 'install' && args.includes('--plan'));
     assert.ok(install, 'up ran the install plan');

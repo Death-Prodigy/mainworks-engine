@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import type { UpDependencies, UpEvent, UpRequest } from '../src/up.js';
+import { upDependenciesFixture } from './helpers/up-dependencies-fixture.js';
 import { perInstallUnits, type InstallUnits } from '../src/install/units.js';
 import type { LoopCodeReading } from '../src/repository-setup.js';
 
@@ -24,7 +25,6 @@ const up = () => import('../src/up.js');
 const repositorySetup = () => import('../src/repository-setup.js');
 const readinessModule = () => import('../src/readiness.js');
 
-const yieldTurn = () => new Promise<void>(accept => setImmediate(accept));
 const SERVER = 'http://127.0.0.1:4310';
 /** This CLI's checkout and commit — the code the units are rewritten onto. */
 const CLI_ROOT = '/install/graphyard', COMMIT = 'a'.repeat(40);
@@ -79,23 +79,10 @@ const world = (readings: (LoopCodeReading | null)[], over: Partial<UpWorld> = {}
 const loopCalls = (w: UpWorld) => w.calls.filter(call => call.args[0] === 'master' && (call.args[1] === 'restart' || call.args.includes('--replace-supervisor')));
 
 function dependencies(root: string, events: UpEvent[], w: UpWorld): UpDependencies {
-  let clock = 0;
-  return {
-    root, pollMs: 1, machineWaitMs: 200,
-    emit: event => events.push(event),
-    now: () => clock,
-    sleep: async ms => { clock += ms; await yieldTurn(); },
-    serverUrl: async () => SERVER,
-    masterToken: async () => TOKEN,
+  return upDependenciesFixture(root, {
+    events, machineWaitMs: 200, controlPlaneAnswers: async () => true,
     status: async () => baseStatus(w.loopRunning),
-    publishOnboarding: async () => null,
     signIn: async () => `${SERVER}/#sign-in=${'c'.repeat(43)}`,
-    operatorToken: async () => 'o'.repeat(40),
-    installDirectory: () => join(root, 'install'),
-    ensureDeployKey: async () => join(root, 'install', 'deploy'),
-    // GY-4123: the earlier steps' real results answer: the plane, the repository and its fetch.
-    controlPlaneAnswers: async () => true,
-    gh: async () => ({ code: 0, stdout: '{}' }), git: async () => ({ code: 0, stdout: '', stderr: '' }),
     cli: async (args, options = {}) => {
       w.calls.push({ args, ...(options.stdin !== undefined ? { stdin: options.stdin } : {}) });
       if (args[0] === 'master' && args[1] === 'restart') w.loopRunning = true;
@@ -103,7 +90,7 @@ function dependencies(root: string, events: UpEvent[], w: UpWorld): UpDependenci
       return { code: 0, stdout: '{}' };
     },
     loopCode: async (): Promise<LoopCodeReading | null> => w.readings.length > 1 ? w.readings.shift()! : w.readings[0],
-  };
+  });
 }
 
 const request = (): UpRequest => ({ repository: 'acme/shop', provider: 'compose', agent: false, master: 'claude' });
