@@ -4,8 +4,7 @@ import { createHash } from 'node:crypto';
 import { runCycle } from '../src/daemon/cycle.js';
 import { boundedPersist } from '../src/daemon/liveness.js';
 import { boundDaemonState, daemonStateSchema, emptyDaemonState, readDaemonState, writeDaemonState, type DaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 
 const start = Date.parse('2030-09-01T00:00:00Z');
 const iso = new Date(start).toISOString();
@@ -19,14 +18,11 @@ test('unit:loop-state-clamps-every-bounded-string — a 5,000-character host rea
   const state = emptyDaemonState(config);
   state.hosts = [{ host: 'vish-msi', away: true, reason, cores: null, celsius: null, steal: null, runs: null }];
   state.mergeWriter.inFlight = { key: 'GY-2', id: 'w2', head: sha('h2'), startedAt: iso, attempt: 'att-1', step, stepStartedAt: iso };
-  const effects: DaemonEffects = boundedPersist({
+  const effects = boundedPersist(loopEffects({
     snapshot: async () => ({ work: [], now: iso }),
-    agents: () => [],
-    credentials: async () => ({}),
-    closeSession: () => {},
     dispatch: async () => ({ pane: 'p1', epoch: 1 }),
     persist: next => writeDaemonState(config, next),
-  });
+  }));
 
   await runCycle(config, state, effects, () => start);
 

@@ -21,7 +21,7 @@ import { sharedGitDirectory } from '../src/master/environments.js';
 import { expandTypedCommand, startedAtOnce } from './helpers/launch-shell.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { acquireVerificationSlot, heavyCommand, heldSlots, hostHeavyJobsDirectory, verificationBin, verificationEnvironment, withVerificationPath } from '../src/master/verification-slots.js';
 import { sessionSlotsGrant } from '../src/master/harness.js';
 import { accountLaunch } from '../src/master/environments.js';
@@ -416,14 +416,13 @@ test('unit:disk-exhaustion-message — a write that failed for want of room is r
     const config = { version: 1, url: 'https://graphyard.example', credentialFile: token, cliPath: launcher, repository: 'owner/project', baseBranch: 'main', githubAppId: 1234, hostId: 'host', masterAgentName: 'master', autoMerge: true, mergeMethod: 'merge',
       workers: [{ name: 'launch', principal: 'worker-a', agentName: 'eng-a', mode: 'launch', kind: 'codex', credentialFile: token, agentArgs: [], approvals: 'auto', environment: {} }], reviewers: [], producers: [], run: masterRunSchema.parse({}) } as any;
     const ready = work('GY-88', { ready: true, stage: 'ready', epoch: 0, candidate: null, submission: null, observation: null, gates: [{ name: 'ready', passed: true, reasons: [] }] } as any);
-    const base = { snapshot: async () => ({ work: [ready], now: new Date().toISOString() }), agents: () => [], credentials: async () => ({ launch: { available: true, reason: null } }), closePane: () => {}, observeDeployment: async () => null,
-      recordDeployment: async () => ({}), merge: async () => ({}), persist: async () => {} };
+    const base = loopEffects({ snapshot: async () => ({ work: [ready], now: new Date().toISOString() }), credentials: async () => ({ launch: { available: true, reason: null } }) });
     const once = (detail: string) => assert.equal(detail.split(reclaimAdvice).length, 2, 'the explanation is given exactly once');
-    const direct = await runCycle(config, emptyDaemonState(config), { ...base, dispatch: async () => { throw quota; } } as unknown as DaemonEffects);
+    const direct = await runCycle(config, emptyDaemonState(config), { ...base, dispatch: async () => { throw quota; } });
     const failed = direct.actions.find(action => action.kind === 'dispatch' && action.state === 'failed')!;
     assert.match(failed.detail, /Dispatch of GY-88 to launch failed/);
     assert.ok(failed.detail.includes(`the host's disk quota is exhausted (EDQUOT) at /data/worktrees/graphyard-proof-gy-88-aaaaaaa-0123abcd: ${reclaimAdvice}`)); once(failed.detail);
-    const already = await runCycle(config, emptyDaemonState(config), { ...base, dispatch: async () => { throw wrapped; } } as unknown as DaemonEffects);
+    const already = await runCycle(config, emptyDaemonState(config), { ...base, dispatch: async () => { throw wrapped; } });
     const reported = already.actions.find(action => action.kind === 'dispatch' && action.state === 'failed')!;
     assert.ok(reported.detail.includes('at /data/worktrees: ')); once(reported.detail);
   }

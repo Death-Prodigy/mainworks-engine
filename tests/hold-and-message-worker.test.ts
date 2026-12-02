@@ -12,9 +12,8 @@ import type { Store } from '../src/store.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import type { MasterConfig, WorkerProfile } from '../src/master/profiles.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { runAutonomyCommand } from '../src/master/autonomy.js';
 import { workerPrompt } from '../src/master/dispatch.js';
 import { syncWork } from '../src/cli/workspace.js';
@@ -132,13 +131,11 @@ test('integration:hold-and-message-worker — a held item is skipped by dispatch
 
   // The loop skips it, cycle after cycle; history, candidate and workspaces are kept.
   const dispatched: string[] = [];
-  const effects: DaemonEffects = {
-    agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
+  const effects = loopEffects({
     snapshot: async () => { const snapshot = await call(token(coordinator.id), 'GET', 'work-snapshot'); return { work: snapshot.work as Work[], now: snapshot.now }; },
-    closeSession: () => {}, release: async () => {},
+    release: async () => {},
     dispatch: async work => { dispatched.push(work.key); return undefined; },
-    persist: async () => {},
-  };
+  });
   const state = emptyDaemonState(config);
   const historyBefore = (await call(token(operator.id), 'GET', `events?work=${item.id}&view=rows`)).length;
   for (let cycle = 0; cycle < 3; cycle++) await runCycle(config, state, effects);

@@ -6,11 +6,10 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { Launcher, runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { hostShimDigest, hostShimVerbs } from '../src/host-shim.js';
 import { readHostReadings, refreshHostHelper } from '../src/hosts.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { outdatedShimAttention } from '../src/merge-writer/remote-shards.js';
 import { encodeLoopHosts, loopHostsHeader, loopPresenceHeader, loopSupervisionHeader } from '../src/model/loop-presence.js';
 import HomePage from '../web/pages/home.js';
@@ -42,13 +41,8 @@ useTestStore('old-helper-asks-owner-once', {
 
 const config = loopConfig({ cliPath: '/bin/graphyard', repository: 'fixture/helpers', hostId: 'vishrog', masterAgentName: 'graphyard-master-helpers', run: {} });
 
-const baseEffects = (now: () => number): DaemonEffects => ({
+const baseEffects = (now: () => number) => loopEffects({
   snapshot: async () => ({ work: [], now: new Date(now()).toISOString() }),
-  agents: () => [],
-  credentials: async () => ({}),
-  closeSession: () => {},
-  dispatch: async () => {},
-  persist: async () => {},
   dispatchTick: async () => {},
   recordSession: async () => {},
   removeWorktree: async () => true,
@@ -143,11 +137,11 @@ test(`${proof} — missing MAINWORKS_SIGNERS raises one Needs-you entry with hos
   const now = () => clock;
   const state = emptyDaemonState(config);
   const launcher = new Launcher();
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     ...baseEffects(now),
     hostReadings: previous => readHostReadings(previous, { file: hostsJson, knownHosts, run, local: 'vishrog', update: true }),
     refreshHostHelper: (host, hostLogin) => refreshHostHelper(host, { run, knownHosts, login: hostLogin }),
-  };
+  });
 
   // Pass 1: discovers older helper, attempts update once, fails with KeyError 'MAINWORKS_SIGNERS'.
   await runCycle(config, state, effects, now, launcher, () => {});

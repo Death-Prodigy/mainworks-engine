@@ -2,11 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { repeatedFailureCause } from '../src/daemon/repeated-failure.js';
 import { bootstrapGate, gateRecordPath, writeGateRecord } from '../src/batch-gate.js';
 import { lessonCommand } from '../src/master/lessons.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { readProjectMemory, recordedMasterMemory, thisWeekReport, writeProjectMemory } from '../src/project-memory.js';
 import { masterLessons } from '../src/model/project-memory.js';
@@ -42,11 +41,8 @@ test('integration:lessons-become-code — the master pass files an item per enfo
 
   const filed: { key: string; title: string; proofs: string[] }[] = [];
   let writes = Promise.resolve(), work: Work[] = [], written = '';
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work, now: new Date(clock.at).toISOString() }),
-    agents: () => [], herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}),
-    closeSession: () => {},
     dispatch: async () => ({ pane: 'p1', epoch: 1 }),
     mergeWriter: mergeWriterReadsFixture({ createWork: async (input, key) => {
       filed.push({ key, title: input.title, proofs: input.criteria.flatMap(criterion => criterion.proofs) });
@@ -55,7 +51,7 @@ test('integration:lessons-become-code — the master pass files an item per enfo
     recordedMasterMemory: () => recordedMasterMemory(root),
     // As the production persist does: the loop's copy of project memory is mirrored to the file when it changed.
     persist: async state => { const memory = JSON.stringify(state.projectMemory); if (memory !== written) { written = memory; writes = writes.then(() => writeProjectMemory(root, JSON.parse(memory))); } await writes; },
-  };
+  });
   // The loop's state starts as a loop already running would hold it: its copy mirrored to the file already.
   const state = emptyDaemonState(config);
   written = JSON.stringify(state.projectMemory);

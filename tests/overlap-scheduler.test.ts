@@ -6,11 +6,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { concurrentOverlap } from '../src/coordination.js';
 import { assertDispatchable, dispatchWork } from '../src/master/dispatch.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { registryFixture } from './helpers/registry-fixture.js';
@@ -87,12 +86,11 @@ test('integration:overlap-scheduler — the durable loop offers ready items olde
   const inFlight = submitted('GY-inflight', ['src/cli/index.ts']);
   let snapshotWork = [older, newer, overlapping, inFlight];
   const log: string[] = [];
-  const effects: DaemonEffects = {
-    agents: () => [], credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
+  const effects = loopEffects({
+    credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
     snapshot: async () => ({ work: snapshotWork, now: iso(0) }),
-    closeSession: () => {}, dispatch: async (item, profile) => { log.push(`${item.key}→${profile.name}`); },
-    persist: async () => {},
-  };
+    dispatch: async (item, profile) => { log.push(`${item.key}→${profile.name}`); },
+  });
   const state = emptyDaemonState(master);
   await runCycle(master, state, effects, () => clock);
   assert.deepEqual(log, ['GY-overlap→one', 'GY-older→two', 'GY-newer→three'], 'the returned rework first, then oldest first; the item overlapping GY-inflight is not held');
