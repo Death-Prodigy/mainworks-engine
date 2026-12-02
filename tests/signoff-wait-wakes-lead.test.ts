@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { mergeWriterIdle } from '../src/daemon/cycle-merge-writer.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
@@ -31,14 +31,10 @@ test('e2e:signoff-wait-wakes-lead — passed trial with one manual proof open re
       lines,
       get lastSnapshot() { return lastSnapshot; },
       gating: () => {},
-      cycle: () => runCycle(world.config, state, {
+      cycle: () => runCycle(world.config, state, loopEffects({
         agents: () => [{ name: world.config.masterAgentName, pane_id: 'pLead', agent_status: 'idle' }],
         herdr: () => ({ agents: [{ name: world.config.masterAgentName, pane_id: 'pLead', agent_status: 'idle' }], available: true }),
-        credentials: async () => ({}),
         snapshot: async () => ({ work: lastSnapshot = await world.work(), now: new Date().toISOString() }),
-        closeSession: () => {},
-        dispatch: async () => {},
-        persist: async () => {},
         mergeWriter: loopReads({ ...world, snapshot: world.work }, { gate: false }),
         rework: async () => {},
         masterSession: {
@@ -48,7 +44,7 @@ test('e2e:signoff-wait-wakes-lead — passed trial with one manual proof open re
           },
           launch: async () => ({ agentName: world.config.masterAgentName, pane: 'pLead', runtime: 'codex', account: 'account', session: 'lead-session' }),
         },
-      } as unknown as DaemonEffects, Date.now, undefined, line => { lines.push(line); }),
+      }), Date.now, undefined, line => { lines.push(line); }),
     };
 
     await cycleUntil(loop, 'the trial passes ahead of acceptance', async () => {

@@ -17,7 +17,7 @@ import { workFixture } from './helpers/work-fixture.js';
 import { releaseWorkerLaunch, accountStartFailurePath } from '../src/master/dispatch.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 const launcher = fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url));
 const coordinatorToken = 'coordinator-token-'.padEnd(40, 'x');
 const workerToken = 'worker-token-'.padEnd(40, 'x');
@@ -57,10 +57,9 @@ for (const kind of ['codex', 'pi']) test(`unit:tests/sandbox-probe-parks.test.ts
   item.description = 'Change src/master/dispatch.ts';
   const commands: string[][] = [];
   let launches = 0;
-  const deps: DaemonEffects = {
+  const deps = loopEffects({
     snapshot: async () => ({ work: [item], now: new Date().toISOString() }),
-    agents: () => [], credentials: async () => ({ [profile.name]: { available: true, reason: null } }),
-    closeSession: () => {}, persist: async () => {},
+    credentials: async () => ({ [profile.name]: { available: true, reason: null } }),
     dispatch: async () => {
       launches++;
       return dispatchWork(fixture.main, item, profile, { allWork: [item], headless: async () => { throw new Error('No runtime should start'); },
@@ -80,7 +79,7 @@ for (const kind of ['codex', 'pi']) test(`unit:tests/sandbox-probe-parks.test.ts
           throw Object.assign(new Error('probe refused'), { status: 3, stdout: `unwritable\t${fixture.gitDir}\tRead-only file system\n`, stderr: '' });
         } });
     },
-  };
+  });
   await runCycle(master, state, deps);
   assert.equal(launches, 1);
   assert.equal(commands.length, 1, JSON.stringify(state.actions));

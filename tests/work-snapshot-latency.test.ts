@@ -9,10 +9,9 @@ import { evidenceIndependenceRefusals, type Evidence, type Work } from '../src/m
 import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { type DispatchRequest } from '../src/model/dispatch.js';
 import type { MasterConfig } from '../src/master/profiles.js';
-import { loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runDaemon } from '../src/daemon/run.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { proofOutcome } from '../src/producer.js';
 import { coordinationHistoryLimit, coordinationViewHeader, coordinationSnapshot as trimInProcess, coordinationWork, type CoordinationRounds } from '../src/server/work-view.js';
 import { assertTiming, minimumSamples, steadyState } from './helpers/timing.js';
@@ -224,13 +223,10 @@ test('integration:store-bounded-waits — the store pool bounds the wait for a c
 test('integration:cycle-within-interval — a coordination cycle over the 100-item ledger completes within its configured interval', async () => {
   const intervalMs = config.run.intervalSeconds * 1000;
   const state: DaemonState = emptyDaemonState(config);
-  const effects: DaemonEffects = {
-    agents: () => [],
+  const effects = loopEffects({
     credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
     snapshot,
-    closeSession: () => {}, dispatch: async () => {},
-    persist: async () => {},
-  };
+  });
   const startedAt = Date.now();
   const result = await runDaemon(config, state, effects, { once: true, intervalMs, identity: { pid: process.pid, host: 'machine-a' }, signals: [], log: () => {} });
   const durationMs = Date.now() - startedAt;

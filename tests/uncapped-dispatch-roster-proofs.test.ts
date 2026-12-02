@@ -2,9 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import type { WorkerProfile } from '../src/master/profiles.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { authorizedForProof, unauthorizedProofs, type Principal, type Work } from '../src/model.js';
 import { apiRoutes } from '../src/server/index.js';
 import { signInDatabase } from './helpers/sign-in-database.js';
@@ -25,11 +24,11 @@ const ready = (index: number): Work => ({ id: `id-${index}`, key: `GY-${index}`,
 
 test('unit:uncapped-dispatch-roster-proofs — six ready items with six free worker profiles all dispatch in one cycle, nothing is measured, and proof authority is the roster\'s alone', async () => {
   const work = Array.from({ length: 6 }, (_, index) => ready(index + 1)), dispatched: string[] = [], written: DaemonState[] = [];
-  const effects: DaemonEffects = {
-    agents: () => [], credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
-    snapshot: async () => ({ work, now: at }), closeSession: () => {}, dispatch: async item => { dispatched.push(item.key); },
+  const effects = loopEffects({
+    credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
+    snapshot: async () => ({ work, now: at }), dispatch: async item => { dispatched.push(item.key); },
     persist: async state => { written.push(JSON.parse(JSON.stringify(state))); },
-  };
+  });
   const state = emptyDaemonState(config);
   await runCycle(config, state, effects, () => clock);
   assert.deepEqual(dispatched.sort(), work.map(item => item.key).sort(), 'every ready item dispatches in the one cycle');

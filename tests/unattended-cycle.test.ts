@@ -9,7 +9,7 @@ import { neededRework, standingVerdict } from '../src/daemon/rework.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { type DaemonEffects } from '../src/daemon/effects.js';
 import type { MasterConfig, MasterRun, WorkerProfile } from '../src/master/profiles.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
 // Time-bomb allowance (GY-1694): the 2031-03-01 clockStart is the loop's injected now and every verdict/lease instant and loopLiveness call takes it explicitly; new Date() only stamps an empty snapshot for a lockless status.
@@ -160,11 +160,9 @@ function plane(scripts: Script[], options: { hostId?: string; delivered?: number
     for (const item of work) recompute(item);
   };
 
-  const effects = (overrides: Partial<DaemonEffects> = {}): DaemonEffects => ({
-    agents: () => [],
+  const effects = (overrides: Partial<DaemonEffects> = {}): DaemonEffects => loopEffects({
     credentials: async profiles => Object.fromEntries(profiles.map(item => [item.name, { available: true, reason: null }])),
     snapshot: async () => ({ work: work.map(item => ({ ...item })), now: iso() }),
-    closeSession: () => {},
     dispatch: async (item, worker) => {
       const target = find(item.id);
       target.epoch += 1;
@@ -184,7 +182,6 @@ function plane(scripts: Script[], options: { hostId?: string; delivered?: number
       rework(find(item.id), reason);
       return {};
     },
-    persist: async () => {},
     ...overrides,
   });
 

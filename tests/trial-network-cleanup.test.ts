@@ -14,7 +14,7 @@ import { reportTrialNetworkFault } from '../src/daemon/control-plane.js';
 import { startCheckServices, type Docker } from '../src/compose-preview.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { useTestStore } from './helpers/test-store.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -136,13 +136,13 @@ test('e2e:trial-network-cleanup — the leftovers sweep removes a preview-trial 
 
   const config = cycleConfig();
   let clock = Date.parse('2030-04-01T23:55:00Z'), swept = false;
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [], now: new Date(clock).toISOString() }),
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, persist: async () => {}, dispatchTick: async () => {}, recordSession: async () => {},
+    dispatchTick: async () => {}, recordSession: async () => {},
     // One sweep removes them; the next finds nothing left.
     reclaimJobLeftovers: async () => swept ? [] : (swept = true, [...removed, 'container mainworks-trial-a']),
     leftoverDisk: async () => ({ trialRuns: null, worktrees: null, trialCheckouts: null, trialImages: null, buildCache: null }),
-  };
+  });
   const state = emptyDaemonState(config);
   await runCycle(config, state, effects, Date.now, undefined, () => {});
   clock += 10 * 60_000;
@@ -186,7 +186,7 @@ test('e2e:trial-network-cleanup — a trial whose network Docker refuses for spe
 
   const config = cycleConfig({ repository: 'owner/hwd-backend', masterAgentName: 'graphyard-master-hwd' });
   const lines: string[] = [];
-  const cycle = { state: emptyDaemonState(config), effects: {} as DaemonEffects, clock: Date.now(), log: (line: string) => lines.push(line), config };
+  const cycle = { state: emptyDaemonState(config), effects: loopEffects(), clock: Date.now(), log: (line: string) => lines.push(line), config };
   for (let pass = 0; pass < 3; pass++) await reportTrialNetworkFault(cycle, '30');
   const attention = lines.filter(line => /attention failed: Mainworks fault: merge trials cannot create a Docker network/.test(line));
   assert.equal(attention.length, 1, 'one attention line across cycles');

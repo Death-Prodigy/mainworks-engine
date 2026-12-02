@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runCycle, standingStepFailures, stepTimeoutMs } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergePorts, MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { WorkerProfile } from '../src/master/profiles.js';
@@ -51,16 +51,13 @@ test('unit:timed-out-step-is-not-reentered — a merge step whose body takes thr
     record: async () => {},
     memory: () => { mergeEntries += 1; return mergeEntries === 1 ? mergeBody : Promise.resolve(null); },
   };
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [doneItem(++snapshotCount)], now: iso(clock) }),
-    agents: () => [], herdr: () => ({ agents: [], available: true }),
     credentials: async () => ({ w1: { available: true, reason: null } }),
     closeSession: () => { closes += 1; },
-    dispatch: async () => {},
     dispatchTick: async () => { dispatches += 1; },
     mergeWriter: reads,
-    persist: async () => {},
-  };
+  });
   const state = emptyDaemonState(config);
   const lines: string[] = [];
 
@@ -121,12 +118,7 @@ test('unit:a-flying-head-is-not-started-twice — a head offered twice in overla
     memory: () => { serveCalls += 1; return gate; },
   };
   const state = emptyDaemonState(config);
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work: [work], now: iso(start) }),
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {},
-    mergeWriter: reads,
-    persist: async () => {},
-  };
+  const effects = loopEffects({ snapshot: async () => ({ work: [work], now: iso(start) }), mergeWriter: reads });
   const makeCycle = () => ({
     config, state, effects, now: () => start, snapshot: { work: [work], now: iso(start) }, clock: start,
     herdr: { agents: [], available: true }, credentials: {}, performed: [], launcher: {} as never,

@@ -4,9 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { useTestStore } from './helpers/test-store.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import type { WorkerProfile } from '../src/master/profiles.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import type { Principal } from '../src/model.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
@@ -78,21 +77,18 @@ test('unit:yard-repair-route releaseBacklog releases a yard repair past a full p
   // Concurrency 1, and one item is already ready: the cap is full.
   const config = loopConfig({ url, cliPath: '/outside/bin/graphyard.mjs', repository, hostId: 'loop-host', masterAgentName: 'graphyard-master-yard', operatorAgent: { id: loopId, credentialFile: '/outside/operator-agent.token' }, workers: [profile], githubAppId: undefined });
   const released: string[] = [], reasons: string[] = [];
-  const effects: DaemonEffects = {
-    agents: () => [], herdr: () => ({ agents: [], available: true }),
+  const effects = loopEffects({
     credentials: async () => ({ one: { available: true, reason: null } }),
     snapshot: async () => {
       const snapshot = await call(credentials[1].token, 'work-snapshot', undefined, { [coordinationViewHeader]: 'coordination' });
       return { work: snapshot.work as Work[], now: snapshot.now };
     },
-    closeSession: () => {},
     release: async (item, reason) => {
       released.push(item.key); reasons.push(reason);
       return call(agentToken, `work/${item.id}/ready`, { expectedRevision: item.revision, reason });
     },
     dispatch: async () => ({ pane: null }),
-    persist: async () => {},
-  };
+  });
   const state = emptyDaemonState(config);
   await runCycle(config, state, effects);
   assert.deepEqual(released, [repair.key], 'only the yard repair passes the full cap; the higher-priority ordinary item waits');

@@ -6,8 +6,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { emptyDaemonState, daemonStatePath } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { encodeLoopSessions, loopSessions } from '../src/model/loop-presence.js';
@@ -35,13 +34,12 @@ async function fixture() {
   const rates: Record<string, number> = { 'graphyard-run-greedy.scope': 14, 'graphyard-watch-1-a.scope': 1, 'graphyard-watch-2-b.scope': 1, 'graphyard-watch-3-c.scope': 1 };
   const usec: Record<string, number> = Object.fromEntries(Object.keys(rates).map(unit => [unit, 0]));
   const scopes = (): SessionScope[] => Object.keys(rates).map(unit => ({ unit, usec: usec[unit]!, memory: (unit.includes('greedy') ? 3 : 1) * gib, memoryShare: 16 * gib }));
-  const effects: DaemonEffects = {
-    snapshot: async () => ({ work: [], now: iso(now) }), agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'working' }],
-    credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, persist: async () => {},
+  const effects = loopEffects({
+    snapshot: async () => ({ work: [], now: iso(now) }), agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'working' }], herdr: undefined,
     masterSession: { wake: async () => {}, launch: async () => ({ agentName: 'master', pane: 'pM', runtime: 'codex', account: 'account', session: 'registered-master' }) },
     cpuPressure: async () => ({ pressure: `some avg10=${pressure}.00 avg60=${pressure}.00 avg300=${pressure}.00 total=1\n`, stat: null }),
     sessionScopes: scopes, sessionName: unit => unit === 'graphyard-run-greedy.scope' ? 'reviewer-GY-7' : undefined, cores: () => 24,
-  };
+  });
   const state = emptyDaemonState(config), logged: string[] = [];
   return { state, logged,
     saturate: (avg60: number) => { pressure = avg60; },

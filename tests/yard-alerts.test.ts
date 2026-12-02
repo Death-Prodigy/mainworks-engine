@@ -5,11 +5,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Launcher, runCycle } from '../src/daemon/cycle.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { alertRepeatMs, lastYardMovement, queuedForStartOrMerge, topCauseLine, yardAlertStep, yardAlertText, yardStop } from '../src/daemon/yard-alerts.js';
 import { loopAlerts, loopRegistry } from '../src/model/loop-presence.js';
 import type { MasterConfig } from '../src/master/profiles.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import type { SessionHandle } from '../src/model/sessions.js';
 import type { Work } from '../src/model.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
@@ -44,7 +43,7 @@ const failedDispatch = (at: number, reason: string) => ({ id: 'row-1', kind: 'di
     { at: iso(at + minute), event: 'failed', requester: 'graphyard', executor: 'loop', result: 'failed', reason }] });
 
 function cycle(config: MasterConfig, state: DaemonState, work: Work[], clock: number, posts: string[], webhook: (text: string) => Promise<void> = async text => { posts.push(text); }): Cycle {
-  const effects = { alertWebhook: webhook, persist: async () => {} } as unknown as DaemonEffects;
+  const effects = loopEffects({ alertWebhook: webhook });
   return { config, state, effects, now: () => clock, snapshot: { work, now: iso(clock) }, clock, herdr: { agents: [], available: true },
     credentials: {}, performed: [], launcher: new Launcher(1), reservedProfiles: new Set(), log: () => {} };
 }
@@ -225,15 +224,11 @@ test('unit:stalled-yard-alerts-operator — the alert runs inside the cycle\'s p
   const state = stateWith();
   state.mergeWriter.lastMergeAt = iso(at - alertMinutes * minute - 5 * minute);
   const work = [item({ id: 'w1', key: 'GY-1', title: 'Waiting' })];
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work, now: iso(at) }),
-    agents: () => [], herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}),
-    closeSession: () => {},
     dispatch: async () => { throw new Error('no worker profiles'); },
     alertWebhook: async text => { posts.push(text); },
-    persist: async () => {},
-  };
+  });
   const result = await runCycle(config(), state, effects, () => at);
   assert.deepEqual(result.metrics.steps, ['snapshot', 'close', 'dispatch', 'merge writer', 'persist'], 'the cycle keeps exactly its five steps');
   assert.equal(posts.length, 1, 'the alert is posted by the cycle itself once the window has passed');
