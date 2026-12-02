@@ -7,7 +7,7 @@ import type { DaemonEffects } from '../src/daemon/effects.js';
 import { masterCauses } from '../src/daemon/master-stalled-delivery.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import type { WorkerProfile } from '../src/master/profiles.js';
-import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfig, loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import type { AgentRegistry, CanaryOffer, FleetRuntime } from '../src/model/registry.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -45,8 +45,7 @@ function harness(items: Work[], registry = registryOf([runtime('2.2.4')])) {
   const launches: { key: string; canaries: CanaryOffer[]; exclude: string[] }[] = [], switched: { runtime: FleetRuntime; reason: string }[] = [];
   const state = emptyDaemonState(config);
   const behave: { dispatch: DaemonEffects['dispatch'] | null } = { dispatch: null };
-  const effects: DaemonEffects = {
-    agents: () => [], persist: async () => {}, closeSession: () => {},
+  const effects = loopEffects({
     credentials: async list => Object.fromEntries(list.map(entry => [entry.name, { available: true, reason: null }])),
     snapshot: async () => ({ work: items, now: iso(now) }),
     registry: async () => registry,
@@ -58,7 +57,7 @@ function harness(items: Work[], registry = registryOf([runtime('2.2.4')])) {
       launch?.onRuntime?.('opencode');
       return { epoch: 1, runtime: 'opencode', runtimeStartedAt: iso(now), canary: canary ? { runtime: canary.runtime, failed: null } : null };
     },
-  };
+  });
   const cycle = async (at: number) => { now = at; await runCycle(config, state, effects, () => now, undefined, () => {}); };
   return { state, launches, switched, cycle, behave, registry: () => registry };
 }

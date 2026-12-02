@@ -1,11 +1,11 @@
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, statSync } from 'node:fs';
 import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { useTestStore } from './helpers/test-store.js';
-import { daemonEffects, type DaemonEffects } from '../src/daemon/effects.js';
+import { daemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import type { Principal, Work } from '../src/model.js';
@@ -63,12 +63,13 @@ test('e2e:reclaim-readonly-worktree — the loop removes an ended attempt\'s wor
   const snapshot = () => apiOk(url, token(coordinator), 'work-snapshot', { headers: { 'X-Graphyard-View': 'coordination' } }) as Promise<{ work: Work[]; now: string }>;
   const real = daemonEffects(install, config, { snapshot, mutate: async () => undefined });
   let removals = 0;
-  const effects: DaemonEffects = {
+  const effects = {
     ...real,
-    agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
-    closeSession: () => {}, dispatch: async () => {}, dispatchTick: async () => {}, sweepCheckouts: async () => {},
-    masterSession: undefined, mergeWriter: null, reclaimLease: undefined, endExpiredLease: undefined,
-    removeWorktree: async (path, force) => { if (++removals === 1) throw new Error('injected removal failure'); return real.removeWorktree!(path, force); },
+    ...loopEffects({
+      snapshot: real.snapshot, persist: real.persist, dispatchTick: async () => {}, sweepCheckouts: async () => {},
+      masterSession: undefined, mergeWriter: null, reclaimLease: undefined, endExpiredLease: undefined,
+      removeWorktree: async (path, force) => { if (++removals === 1) throw new Error('injected removal failure'); return real.removeWorktree!(path, force); },
+    }),
   };
   const state = emptyDaemonState(config);
   const key = `worktree:${filed.id}:1`;

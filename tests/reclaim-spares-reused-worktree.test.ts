@@ -5,8 +5,7 @@ import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { removeAttemptWorktree, worktreesDirectory } from '../src/master/worktrees.js';
 import { reworkWorktreePath } from '../src/cli/workspace-worktree.js';
 import type { Work } from '../src/model.js';
@@ -33,11 +32,11 @@ async function yard(name: string) {
       workspaces: [{ host: 'machine-a', epoch: 1, path, owner: 'worker', branch }] } as unknown as Work;
   };
   const cycle = async (work: Work[]) => {
-    const effects: DaemonEffects = {
+    const effects = loopEffects({
       snapshot: async () => ({ work, now: new Date(now).toISOString() }),
-      agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, persist: async () => {}, dispatchTick: async () => {},
+      dispatchTick: async () => {},
       removeWorktree: (path, force) => removeAttemptWorktree(root, path, run, force),
-    };
+    });
     await runCycle(config, emptyDaemonState(config), effects, () => now, undefined, () => {});
   };
   return { root, now, item, cycle };

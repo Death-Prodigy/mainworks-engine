@@ -4,8 +4,7 @@ import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { emptyDaemonState, daemonStatePath, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import { assertDispatchable } from '../src/master/dispatch.js';
@@ -70,12 +69,11 @@ test(`${proof} — a parked item waits on its request, holds no slot, is listed 
   const state = emptyDaemonState(config);
   let agents: HerdrAgent[] = [];
   const released: string[] = [], launched: string[] = [];
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work, now: at(now) }),
     agents: () => agents,
     herdr: () => ({ agents, available: true }),
     credentials: async () => Object.fromEntries(config.workers.map(entry => [entry.name, { available: true, reason: null }])),
-    closeSession: () => {}, persist: async () => {},
     release: async item => { released.push(item.key); return { ...item, ready: true, stage: 'ready' }; },
     dispatch: async (item, chosen) => {
       launched.push(item.key);
@@ -83,7 +81,7 @@ test(`${proof} — a parked item waits on its request, holds no slot, is listed 
       return { pane: `pane-${chosen.name}`, epoch: 1 };
     },
     servingCommit: () => null,
-  };
+  });
   await runCycle(config, state, effects, () => now);
   assert.deepEqual(released, ['GY-C'], 'the independent backlog item is released into the freed slot');
   assert.deepEqual(launched, ['GY-C'], 'only the independent item is launched');

@@ -5,14 +5,13 @@ import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { emptyDaemonState, daemonStatePath, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { stallAlarmKey } from '../src/daemon/stall-alarm.js';
 import { fleetCommand } from '../src/cli/master/fleet.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { runPlanner } from '../src/master/planner.js';
 import { loadStoredMasterConfig } from '../src/master/config.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { workerProfiles } from './helpers/planner-fixture.js';
 import { adminToken, coordinatorToken, pipelineWorld } from './helpers/pipeline-world.js';
 import { apiOk } from './helpers/api.js';
@@ -103,13 +102,11 @@ test('e2e:planner-switch — running test install with planner=off and an empty 
       { title: 'Unwanted draft', why: 'Should never be filed when planner=off.', simplest: 'Not filed.' },
     ]);
 
-    const effects = {
+    const effects = loopEffects({
       snapshot: async () => masterApi('work-snapshot'),
       agents: () => [{ name: config.masterAgentName, pane_id: 'pLead', agent_status: 'idle' }],
       herdr: () => ({ agents: [{ name: config.masterAgentName, pane_id: 'pLead', agent_status: 'idle' }], available: true }),
       credentials: async () => Object.fromEntries(workers.map(w => [w.name, { available: true, reason: null }])),
-      closeSession: () => {},
-      dispatch: async () => {},
       persist: async (next: DaemonState) => {
         await writeFile(daemonStatePath(config), JSON.stringify(next));
       },
@@ -137,7 +134,7 @@ test('e2e:planner-switch — running test install with planner=off and an empty 
           createWork: payload => masterApi('work', payload),
         });
       },
-    } as unknown as DaemonEffects;
+    } as unknown as Parameters<typeof loopEffects>[0]);
 
     // Run cycles across a full hour with an empty board.
     for (let elapsedMinutes = 0; elapsedMinutes <= 60; elapsedMinutes += 15) {

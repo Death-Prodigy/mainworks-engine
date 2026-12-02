@@ -1,4 +1,4 @@
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { test } from 'node:test';
 import { withEnv } from './helpers/env.js';
 import assert from 'node:assert/strict';
@@ -11,7 +11,6 @@ import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { Store } from '../src/store.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
@@ -69,22 +68,19 @@ useTestStore('release-follows-the-test-queue', { leaseSeconds: 300, repository, 
 const runRelease = async (workers: number, state: ReturnType<typeof emptyDaemonState>) => {
   const config = makeConfig(workers);
   const released: string[] = [], reasons: string[] = [];
-  const effects: DaemonEffects = {
-    agents: () => [], herdr: () => ({ agents: [], available: true }),
+  const effects = loopEffects({
     credentials: async () => Object.fromEntries(config.workers.map(w => [w.name, { available: true, reason: null }])),
     snapshot: async () => {
       const snapshot = await call(credentials[1].token, 'work-snapshot', undefined, { [coordinationViewHeader]: 'coordination' });
       return { work: snapshot.work as Work[], now: snapshot.now };
     },
-    closeSession: () => {},
     release: async (item, reason) => {
       released.push(item.key);
       reasons.push(reason);
       return call(agentToken, `work/${item.id}/ready`, { expectedRevision: item.revision, reason });
     },
     dispatch: async () => ({ pane: null }),
-    persist: async () => {},
-  };
+  });
   await runCycle(config, state, effects);
   return { released, reasons };
 };

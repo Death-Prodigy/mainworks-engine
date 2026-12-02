@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { emptyDaemonState, daemonStatePath, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { stallAlarmKey } from '../src/daemon/stall-alarm.js';
 import type { PlannerInput } from '../src/daemon/planner.js';
 import { runPlanner } from '../src/master/planner.js';
@@ -92,14 +92,12 @@ test('e2e:planner-sees-rejected — on a running test install the planner prompt
     await runCycle(
       config,
       state,
-      {
+      loopEffects({
         // Simulate the live loop's open-only coordination snapshot so runPlanner fetches closed drafts from /api/work-snapshot.
         snapshot: async () => ({ work: [], now: new Date(now).toISOString() }),
         agents: () => [{ name: config.masterAgentName, pane_id: 'pLead', agent_status: 'idle' }],
         herdr: () => ({ agents: [{ name: config.masterAgentName, pane_id: 'pLead', agent_status: 'idle' }], available: true }),
         credentials: async () => Object.fromEntries(workers.map(w => [w.name, { available: true, reason: null }])),
-        closeSession: () => {},
-        dispatch: async () => {},
         persist: async (next: DaemonState) => {
           await writeFile(daemonStatePath(config), JSON.stringify(next));
         },
@@ -128,7 +126,7 @@ test('e2e:planner-sees-rejected — on a running test install the planner prompt
             },
             createWork: payload => masterApi('work', payload),
           }),
-      } as unknown as DaemonEffects,
+      } as unknown as Parameters<typeof loopEffects>[0]),
       () => now,
     );
 

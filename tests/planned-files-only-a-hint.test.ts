@@ -8,11 +8,10 @@ import { useTestStore } from './helpers/test-store.js';
 import type { Store } from '../src/store.js';
 import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import type { Principal, Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -86,12 +85,11 @@ test('unit:planned-files-only-a-hint — an item with twelve planned source file
   const dispatched: Work[] = [], writes: string[] = [];
   const silent = { name: 'silent', start: () => ({ id: randomUUID(), events: [], onEvent: () => () => {}, cancel() {}, result: () => new Promise(() => {}) }) };
   const stale = { research: { cwd: directory, runner: silent }, recordResearch: async () => { writes.push('research'); }, recordDecomposition: async () => { writes.push('decomposition'); }, recordTriage: async () => { writes.push('triage'); } };
-  const effects: DaemonEffects = { ...stale as object,
-    agents: () => [], credentials: async items => Object.fromEntries(items.map(item => [item.name, { available: true, reason: null }])),
+  const effects = { ...stale as object, ...loopEffects({
+    credentials: async items => Object.fromEntries(items.map(item => [item.name, { available: true, reason: null }])),
     snapshot: async () => ({ work: (await store.list()).filter(item => item.id === w.id), now: new Date().toISOString() }),
-    closeSession: () => {}, dispatch: async item => { dispatched.push(item); },
-    persist: async () => {},
-  };
+    dispatch: async item => { dispatched.push(item); },
+  }) };
   const state = emptyDaemonState(config);
   await runCycle(config, state, effects, Date.now, undefined, () => {});
   assert.deepEqual(dispatched.map(item => item.key), [w.key], 'the item itself is offered to a worker on the next cycle');
