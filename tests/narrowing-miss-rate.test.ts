@@ -7,11 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord } from '../src/batch-gate.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { recordTestSelection } from '../src/merge-writer/test-selection.js';
 import { loopConfig } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { type MasterConfig } from '../src/master/profiles.js';
 import type { Work } from '../src/model.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -71,8 +71,7 @@ test('e2e:narrowing-miss-rate — on a running test install master status shows 
   const work = [{ key: 'GY-1', title: 'change', status: 'done', criteria: [] }] as unknown as Work[];
   const clock = Date.parse('2030-05-01T10:00:00Z');
   const state = emptyDaemonState(config);
-  const reads: MergeWriterReads = {
-    baseBranch: 'main', now: () => clock, fetch: async () => tip, cores: 2, parallel: 1,
+  const reads = mergeWriterReadsFixture({ now: () => clock, fetch: async () => tip, cores: 2, parallel: 1,
     git: async (args, extra) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', env: { ...process.env, ...extra } }),
     gate: { root, repository },
     merge: async head => ({ mergeSha: head, files: [] }),
@@ -81,10 +80,7 @@ test('e2e:narrowing-miss-rate — on a running test install master status shows 
       const failed = commit === tip && files.includes('tests/b.test.ts') ? ['tests/b.test.ts'] : [];
       return { build: 'pass', tests: { passed: files.length - failed.length, failed, files: files.length }, durationMs: 10, logTail: '', files: [], proofs: {} };
     },
-    push: async () => 'pushed',
-    holds: async () => false,
-    record: async () => {},
-  };
+  });
   const effects: DaemonEffects = {
     snapshot: async () => ({ work, now: new Date(clock).toISOString() }),
     agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, mergeWriter: reads, persist: async () => {},

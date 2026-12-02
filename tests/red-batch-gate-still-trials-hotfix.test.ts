@@ -7,12 +7,13 @@ import { join } from 'node:path';
 import { bootstrapGate, gateRecordPath, readGateRecord, writeGateRecord } from '../src/batch-gate.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { mergeWriterIdle, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterIdle, mergeWriterSummary } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { batchGateFlights } from '../src/daemon/trial-slots.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { TrialRunnerError } from '../src/merge-writer/trial.js';
 import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
+import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import type { Observation, Work } from '../src/model/work.js';
 import { git, gitRepo } from './helpers/git-repo.js';
@@ -91,8 +92,7 @@ test('integration:red-batch-gate-still-trials-hotfix — when the batch gate on 
   const trialled: string[] = [];
   const merged: string[] = [];
 
-  const reads: MergeWriterReads = {
-    baseBranch: 'main', now: () => clock, cores: 4, parallel: 2,
+  const reads = mergeWriterReadsFixture({ now: () => clock, cores: 4, parallel: 2,
     memory: async () => ({ totalBytes: 16 * 2 ** 30, availableBytes: 16 * 2 ** 30 }),
     fetch: async () => { git(world.coordinator, 'fetch', '-q', 'origin', 'main'); return git(world.coordinator, 'rev-parse', 'origin/main'); },
     git: async (args, extra) => execFileSync('git', ['-C', world.coordinator, ...args], { encoding: 'utf8', env: { ...env, ...extra } }),
@@ -115,7 +115,6 @@ test('integration:red-batch-gate-still-trials-hotfix — when the batch gate on 
       await world.pushCommit(`Merge repair onto main`);
       return 'pushed';
     },
-    holds: async () => false,
     record: async (target, event) => {
       if (event.kind === 'pushed') {
         merged.push(target.key);
@@ -123,7 +122,7 @@ test('integration:red-batch-gate-still-trials-hotfix — when the batch gate on 
         if (index >= 0) work.splice(index, 1);
       }
     },
-  };
+  });
 
   let clock = start;
   const effects = loopEffects({

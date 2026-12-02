@@ -8,12 +8,11 @@ import { runTrial, trialAffordableFiles, trialShardBreadth } from '../src/merge-
 import * as trialLoad from '../src/merge-writer/trial-load.js';
 const { trialSlotCount } = trialLoad;
 import * as writer from '../src/daemon/cycle-merge-writer.js';
-import type { MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 const { mergeWriterIdle, mergeWriterStep, trialShareAllowance } = writer;
 import { bootstrapGate, gateRecordPath, writeGateRecord } from '../src/batch-gate.js';
 import { batchGateStep } from '../src/daemon/cycle-batch-gate.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { cycleConfig, timingsFixtureRepo } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, timingsFixtureRepo, mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Work } from '../src/model.js';
 
@@ -62,8 +61,7 @@ for (const withGate of [false, true]) test(`e2e:trial-lanes-share-cores — ${wi
   let started = 0, active = 0, peak = 0;
   let releaseTrials!: () => void;
   const trialWait = new Promise<void>(resolve => { releaseTrials = resolve; });
-  const reads: MergeWriterReads = {
-    baseBranch: 'main', now: () => now, parallel: 12, cores: 24,
+  const reads = mergeWriterReadsFixture({ now: () => now, parallel: 12, cores: 24,
     // Four affordable files cap admission at two trials; the gate consumes one.
     memory: withGate ? async () => ({ totalBytes: 8 * 2 ** 30, availableBytes: 8 * 2 ** 30 }) : ample,
     fetch: async () => baseTip,
@@ -76,8 +74,8 @@ for (const withGate of [false, true]) test(`e2e:trial-lanes-share-cores — ${wi
         return { ...result, files, proofs: {} };
       } finally { active--; }
     },
-    push: async () => 'pushed', holds: async () => true, record: async () => {},
-  };
+    holds: async () => true,
+  });
   let gateFlight: Awaited<ReturnType<typeof batchGateStep>> = null;
   try {
     for (let i = 1; i <= 6; i++) {

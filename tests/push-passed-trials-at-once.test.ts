@@ -1,13 +1,13 @@
 import './helpers/temp-dirs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeWriterIdle, mergeWriterStep, mergeWriterSummary, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
+import { mergeWriterIdle, mergeWriterStep, mergeWriterSummary } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { itemLine } from '../src/cli/master-status.js';
 import type { MergeTrialRun } from '../src/merge-writer/executor.js';
 import { trialAheadOfReviewReason } from '../src/model/merge-queue.js';
 import type { Cycle } from '../src/daemon/cycle.js';
-import { base, cycleConfig, iso, sha, testStageItem, workLedger } from './helpers/merge-writer-cycle.js';
+import { base, cycleConfig, iso, sha, testStageItem, workLedger, mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
 import { until } from './helpers/until.js';
 
 const start = Date.parse('2030-05-01T00:00:00Z');
@@ -21,8 +21,7 @@ async function world(verdict = pass) {
   let held: string | null = null;
   let tip = base, release!: (run: MergeTrialRun) => void, running = false;
   const trials: string[] = [], pushes: string[] = [];
-  const reads: MergeWriterReads = {
-    parallel: 1, baseBranch: 'main', now: () => start, fetch: async () => tip,
+  const reads = mergeWriterReadsFixture({ parallel: 1, now: () => start, fetch: async () => tip,
     merge: async head => ({ mergeSha: sha(`merge:${head}`), files: ['src/app.ts'] }),
     trial: async (_merge, _files, target) => {
       trials.push(target.key);
@@ -34,7 +33,7 @@ async function world(verdict = pass) {
     holds: async commit => commit === tip,
     push: async (commit, expected) => { if (tip !== expected) return 'rejected'; pushes.push(commit); tip = commit; return 'pushed'; },
     hold: async () => held, record,
-  };
+  });
   const step = () => mergeWriterStep({ state, effects: { mergeWriter: reads, persist: async () => {}, rework: async () => {} }, now: () => start, snapshot: { work }, performed: [] } as unknown as Cycle);
   await step();
   await until(() => running, 'the first trial starts running', 500, 5);
