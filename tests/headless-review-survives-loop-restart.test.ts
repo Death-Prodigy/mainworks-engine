@@ -5,6 +5,7 @@ import { reconcileAutoDispatch } from '../src/model-boundary/dispatch.js';
 import { liveReviewRequest } from '../src/model/dispatch.js';
 import { assertReviewCandidate } from '../src/reviewer.js';
 import type { Work } from '../src/model.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3162: every release the loop restarts onto is a merge to main, and the control plane observes a
 // candidate against the base tip, so each restart arrived with the candidate's base moved. Review and
@@ -17,13 +18,9 @@ const head = sha('head');
 
 const observed = (baseSha: string, policyRevision = 2): Work => {
   const candidate = { sha: head, baseSha, pr: 0, branch: 'graphyard/gy-9-1', author: 'worker' };
-  return {
-    id: 'w9', key: 'GY-9', type: 'feature', stage: 'build', epoch: 1, lease: null, policyRevision, reworkRequested: false, submission: { epoch: 1, pr: 0 }, candidate,
-    policy: { checks: ['test'], review: true }, criteria: [{ id: 'AC-1', text: 'works', proofs: ['e2e:create-work-item'] }], evidence: [],
-    observation: { source: 'control-plane', candidate, files: ['web/app.ts'], checks: [], merged: false, mergeSha: null, mergeable: true, protected: false,
-      baseTip: baseSha, mergeBase: sha('merge-base'), baseTipContained: false, at: '2030-01-01T00:00:00.000Z', reviews: [] },
-    gates: ['ready', 'build', 'review'].map(name => ({ name, passed: name !== 'review', reasons: [] })),
-  } as unknown as Work;
+  return workFixture({ id: 'w9', key: 'GY-9', stage: 'build', epoch: 1, policyRevision, submission: { epoch: 1, pr: 0 }, candidate, criteria: [{ id: 'AC-1', text: 'works', proofs: ['e2e:create-work-item'] }],
+    observation: { source: 'control-plane', candidate, files: ['web/app.ts'], checks: [], merged: false, mergeSha: null, mergeable: true, protected: false, baseTip: baseSha, mergeBase: sha('merge-base'), baseTipContained: false, at: '2030-01-01T00:00:00.000Z', reviews: [] } as any,
+    gates: ['ready', 'build', 'review'].map(name => ({ name: name as Work['gates'][number]['name'], passed: name !== 'review', reasons: [] })) });
 };
 /** The loop restarts onto the release a merge to main produced: the candidate is re-observed against the new tip. */
 const releaseLanded = (work: Work, tip: string): Work => {

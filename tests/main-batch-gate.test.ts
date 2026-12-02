@@ -18,6 +18,7 @@ import type { Work } from '../src/model.js';
 import { deployPorts } from './helpers/deploy-ports.js';
 import { gatePortsFixture } from './helpers/gate-world.js';
 import { mergeWriterReadsFixture } from './helpers/merge-writer-cycle.js';
+import { workFixture } from './helpers/work-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } as NodeJS.ProcessEnv;
@@ -28,8 +29,7 @@ const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT
 const repository = 'owner/project';
 
 function item(key: string, proofs: string[]): Work {
-  return { id: `work-${key}`, key, title: `${key} change`, description: `${key} change`, type: 'feature', priority: 2,
-    criteria: [{ id: 'AC-1', text: `${key} works`, proofs }], mergeLedger: null } as unknown as Work;
+  return workFixture({ id: `work-${key}`, key, title: `${key} change`, description: `${key} change`, criteria: [{ id: 'AC-1', text: `${key} works`, proofs }], mergeLedger: null });
 }
 
 /** An origin whose main holds a verified base and three merges (GY-1, GY-2, GY-3), and the coordinator checkout. */

@@ -9,6 +9,7 @@ import { removeAttemptWorktree, worktreesDirectory } from '../src/master/worktre
 import type { Work } from '../src/model.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3191, GY-3691: a done item's ended-attempt worktree is removed within the cycle, even when the
 // attempt left modified and untracked files; an open item's is kept.
@@ -26,8 +27,7 @@ test('unit:tests/finished-worktree-removal.test.ts — a done item\'s dirty work
     writeFileSync(join(path, 'file.txt'), 'modified\n');
     writeFileSync(join(path, 'untracked.txt'), 'new\n');
     const endedAt = new Date(now - endedHoursAgo * hour).toISOString();
-    return { id: key, key, stage, lease: null, sessions: [], updatedAt: endedAt, attemptEnd: { epoch: 1, end: 'submitted', endedAt },
-      workspaces: [{ host: 'machine-a', epoch: 1, path, owner: 'worker', branch: `graphyard/${key.toLowerCase()}-1` }] };
+    return workFixture({ id: key, key, stage: stage as Work['stage'], sessions: [], updatedAt: endedAt, attemptEnd: { epoch: 1, end: 'submitted', endedAt }, workspaces: [{ host: 'machine-a', epoch: 1, path, owner: 'worker', branch: `graphyard/${key.toLowerCase()}-1` }] });
   };
   const work = [item('GY-1', 'done', 25), item('GY-2', 'build', 25), item('GY-3', 'done', 1)] as unknown as Work[];
   const run = (command: string, args: string[]) => execFileSync(command, args, { encoding: 'utf8', stdio: 'pipe' });
@@ -66,8 +66,7 @@ test('unit:tests/finished-worktree-removal.test.ts — a settled delivery\'s lef
   const oldSettled = tree('GY-9-1', 25), youngSettled = tree('GY-8-2', 1), newer = tree('GY-6-1', -0.1), open = tree('GY-7-1', 25);
   const foreign = join(worktreesDirectory(root), 'not-mainworks');
   mkdirSync(foreign);
-  const openItem = { id: 'GY-7', key: 'GY-7', stage: 'build', lease: null, sessions: [], updatedAt: new Date(now).toISOString(),
-    workspaces: [{ host: 'machine-a', epoch: 1, path: open.path, owner: 'worker', branch: 'graphyard/gy-7-1' }] } as unknown as Work;
+  const openItem = workFixture({ id: 'GY-7', key: 'GY-7', stage: 'build', sessions: [], updatedAt: new Date(now).toISOString(), workspaces: [{ host: 'machine-a', epoch: 1, path: open.path, owner: 'worker', branch: 'graphyard/gy-7-1' }] });
   const stat = (path: string) => ({ path, changedAt: statSync(path).mtimeMs });
   const effects = loopEffects({
     snapshot: async () => ({ work: [openItem], now: new Date(now).toISOString() }), dispatchTick: async () => {},

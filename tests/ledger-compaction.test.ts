@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { statfs } from 'node:fs/promises';
 import { useTestStore } from './helpers/test-store.js';
+import { workFixture } from './helpers/work-fixture.js';
 import { Store, save, resolvedPayloadSql, routineSaveKinds, snapshotEvery } from '../src/store.js';
 import { compactLedger, ledgerCompactedKind, ledgerRetentionMs, configuredLedgerRetentionMs } from '../src/store/compaction.js';
 import { DELIVERY_EVENT_PREDICATE } from '../src/store/tables/production.js';
@@ -39,9 +40,7 @@ const atRevision = async (id: string, revision: number) => (await store.pool.que
 /** A work item inserted directly, whose saves go through the store's own `save`. */
 async function seeded(): Promise<Work> {
   const id = randomUUID(); const n = ++serial;
-  const work = { id, key: `GY-C${n}`, title: `Compaction ${n}`, type: 'feature', priority: 3, stage: 'build', ready: true, revision: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-    epoch: 1, lease: { epoch: 1, owner: 'implementer', expiresAt: new Date().toISOString() }, submission: null, workspaces: [], dependencies: [], evidence: [],
-    criteria: [{ id: 'AC-1', text: randomBytes(1500).toString('hex'), proofs: ['integration:x'] }], actionQueue: { actions: [] as any[] }, gates: [] } as unknown as Work;
+  const work = workFixture({ id, key: `GY-C${n}`, title: `Compaction ${n}`, priority: 3, stage: 'build', revision: 0, epoch: 1, lease: { epoch: 1, owner: 'implementer', expiresAt: new Date().toISOString() }, criteria: [{ id: 'AC-1', text: randomBytes(1500).toString('hex'), proofs: ['integration:x'] }], actionQueue: { actions: [] as any[], history: [] }, gates: [] });
   await store.pool.query('INSERT INTO work_items(id, document) VALUES($1,$2)', [id, JSON.stringify(work)]);
   await write(work, 'create');
   return work;

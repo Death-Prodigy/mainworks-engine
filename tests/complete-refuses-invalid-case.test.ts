@@ -4,6 +4,7 @@ import { completeCommand } from '../src/cli/complete.js';
 import { parseCase } from '../src/e2e/case.js';
 import { trialFailureReason } from '../src/merge-writer/executor.js';
 import { commitFiles, preflightRepo, stubContext } from './helpers/complete-preflight.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-4524: complete's preflight refuses an added or modified e2e case in the merged tree that the
 // trial's case schema would reject (such as smoke.json grown to 51 steps), naming the file and the
@@ -40,12 +41,7 @@ function expectedTrialMessage(caseName: string, file: string, source: string): s
 }
 
 test('integration:complete-refuses-invalid-case — complete refuses smoke.json grown to 51 steps, merged-tree overflow, and invalid added cases with the trial sentence; valid cases pass', async () => {
-  const work = {
-    id: 'id-4524',
-    key: 'GY-4524',
-    type: 'bug',
-    criteria: [{ id: 'AC-1', text: 'Valid e2e cases', proofs: [] }],
-  };
+  const work = workFixture({ id: 'id-4524', key: 'GY-4524', type: 'bug', criteria: [{ id: 'AC-1', text: 'Valid e2e cases', proofs: [] }] });
 
   // 1. Growing smoke.json from 50 steps to 51 steps is refused naming e2e/cases/smoke.json and the schema's message.
   {

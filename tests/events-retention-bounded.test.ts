@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { startPostgres } from './helpers/postgres.js';
+import { workFixture } from './helpers/work-fixture.js';
 import { Store, save } from '../src/store.js';
 import { compactLedger, batchLookupSql, ledgerCompactionBatch, ledgerCompactedKind, ledgerRetentionMs } from '../src/store/compaction.js';
 import { Engine } from '../src/engine.js';
@@ -56,9 +57,7 @@ test('e2e:events-retention-bounded — one retention pass over 200,000 events de
     tokenExpiresAt: new Date(Date.now() + 3_600_000).toISOString(), requestId: randomUUID(), attempt: 1, state: 'pending' }));
   await storedLoopState(store, { id: 'fixture-coordinator', role: 'coordinator' }, 'scope-a').write('reviews', reviews);
   const sampleId = randomUUID();
-  const work = { id: sampleId, key: 'GY-R0', title: 'Retention sample', type: 'feature', priority: 3, stage: 'build', ready: true, revision: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-    epoch: 1, lease: { epoch: 1, owner: 'implementer', expiresAt: new Date().toISOString() }, submission: null, workspaces: [], dependencies: [], evidence: [],
-    criteria: [{ id: 'AC-1', text: 'x'.repeat(2_000), proofs: ['integration:x'] }], actionQueue: { actions: [] }, gates: [] } as unknown as Work;
+  const work = workFixture({ id: sampleId, key: 'GY-R0', title: 'Retention sample', priority: 3, stage: 'build', revision: 0, epoch: 1, lease: { epoch: 1, owner: 'implementer', expiresAt: new Date().toISOString() }, criteria: [{ id: 'AC-1', text: 'x'.repeat(2_000), proofs: ['integration:x'] }], actionQueue: { actions: [], history: [] }, gates: [] });
   await store.pool.query('INSERT INTO work_items(id, document) VALUES($1,$2)', [sampleId, JSON.stringify(work)]);
   const db = await store.pool.connect();
   try {

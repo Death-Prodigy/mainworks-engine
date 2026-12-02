@@ -13,8 +13,8 @@ import { masterSessionEffects } from '../src/master/master-session.js';
 import { daemonStateSchema } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { loopConfig, loopEffects, loopState } from './helpers/loop-fixture.js';
-import type { Work } from '../src/model.js';
 import { listen } from './helpers/http-server.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // This exercises an already-live process. No new master is launched by the loop,
 // and the production launch/confinement path remains covered by its existing suite.
@@ -35,8 +35,7 @@ test('e2e:master-large-transcript-wake — live native process receives incident
     const config = loopConfig({ hostId: 'test', masterAgentName: 'master', credentialFile: join(root, 'coordinator.token'), cliPath: '/bin/graphyard' });
     let now = Date.now(), broken = true, deliveries = 0, retries = 0;
     let state = loopState(config);
-    const work = [{ id: 'item', key: 'GY-1', title: 'Repair incident', stage: 'build', ready: false, epoch: 0, revision: 1, policyRevision: 1,
-      type: 'bug', criteria: [{ id: 'AC-1', text: 'Specified work', proofs: ['e2e:fixture'] }], dependencies: [], evidence: [], gates: [], workspaces: [], blocker: 'Deployment incident', createdAt: new Date(now).toISOString() }] as unknown as Work[];
+    const work = [workFixture({ id: 'item', key: 'GY-1', title: 'Repair incident', stage: 'build', ready: false, type: 'bug', criteria: [{ id: 'AC-1', text: 'Specified work', proofs: ['e2e:fixture'] }], gates: [], blocker: 'Deployment incident', createdAt: new Date(now).toISOString() })];
     const native = masterSessionEffects(root, () => config, async (_command, args) => {
       if (args[0] === 'agent' && args[1] === 'prompt') { deliveries++; await send({ input: args[3], partial: true }); return JSON.stringify({ result: {} }); }
       throw new Error(`Unexpected Herdr call: ${args.join(' ')}`);
@@ -106,9 +105,7 @@ for (const initialized of [false, true]) test(`integration:master-large-transcri
   await symlink(root, transcript);
   let launches = 0, present = false, ended = 0;
   let child: ReturnType<typeof spawn> | undefined;
-  const work = [{ id: 'item', key: 'GY-1', title: 'Ship the operator goal', priority: 1, stage: 'build', ready: false, epoch: 0, revision: 1, policyRevision: 1,
-    type: 'bug', criteria: [{ id: 'AC-1', text: 'Specified work', proofs: ['e2e:fixture'] }], dependencies: [], evidence: [], gates: [], workspaces: [], blocker: 'Delivery blocked on repair', candidate: { sha: 'candidate-head' },
-    humanRequest: { kind: 'goals-and-priorities', needed: 'Finish the current release', answer: 'Go ahead' }, createdAt: new Date().toISOString() }] as unknown as Work[];
+  const work = [workFixture({ id: 'item', key: 'GY-1', title: 'Ship the operator goal', priority: 1, stage: 'build', ready: false, type: 'bug', criteria: [{ id: 'AC-1', text: 'Specified work', proofs: ['e2e:fixture'] }], gates: [], blocker: 'Delivery blocked on repair', candidate: { sha: 'candidate-head' } as any, humanRequest: { kind: 'goals-and-priorities', needed: 'Finish the current release', answer: 'Go ahead' } as any })];
   const effects = loopEffects({
     snapshot: async () => ({ work, now: new Date().toISOString() }), agents: () => present ? [{ name: 'master', pane_id: 'replacement', agent_status: 'working' }] : [], herdr: undefined,
     closeSession: () => assert.fail('do not close a healthy replacement'), dispatch: async () => assert.fail('no worker'),

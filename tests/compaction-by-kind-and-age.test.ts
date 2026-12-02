@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { withDatabase } from './helpers/postgres.js';
+import { workFixture } from './helpers/work-fixture.js';
 import { resolvedPayloadSql } from '../src/store.js';
 import { batchLookupSql, compactLedger, ledgerCompactedKind } from '../src/store/compaction.js';
 import type { Work } from '../src/model.js';
@@ -18,12 +19,7 @@ test('integration:compaction-deletes-expired-rows-behind-the-cursor — expired 
 
   const id = randomUUID();
   const now = new Date().toISOString();
-  const doc = {
-    id, key: 'GY-BC1', title: 'Behind cursor', type: 'feature', priority: 2, stage: 'build',
-    ready: true, revision: 1, createdAt: now, updatedAt: now, epoch: 1, lease: null,
-    submission: null, workspaces: [], dependencies: [], evidence: [], criteria: [],
-    actionQueue: { actions: [] }, gates: [],
-  };
+  const doc = workFixture({ id, key: 'GY-BC1', title: 'Behind cursor', stage: 'build', createdAt: now, updatedAt: now, epoch: 1, criteria: [], actionQueue: { actions: [], history: [] }, gates: [] });
   await store.pool.query('INSERT INTO work_items(id, document) VALUES($1,$2)', [id, JSON.stringify(doc)]);
   const baseSeq = Number((await store.pool.query(
     `INSERT INTO events(work_id, actor, kind, payload, created_at) VALUES($1,'fixture','create',$2, now() - interval '30 days') RETURNING seq`,
@@ -127,13 +123,7 @@ test('integration:compaction-removes-bounded-whole-saves — deleting expired wh
 
   const id = randomUUID();
   const now = new Date().toISOString();
-  const work: any = {
-    id, key: 'GY-WS1', title: 'Bounded whole saves', type: 'feature', priority: 2, stage: 'build',
-    ready: true, revision: 1, createdAt: now, updatedAt: now, epoch: 1,
-    lease: { epoch: 1, owner: 'worker-1', expiresAt: now },
-    submission: null, workspaces: [], dependencies: [], evidence: [], criteria: [],
-    actionQueue: { actions: [] }, gates: [], observation: { pass: 0 },
-  };
+  const work: any = workFixture({ id, key: 'GY-WS1', title: 'Bounded whole saves', stage: 'build', createdAt: now, updatedAt: now, epoch: 1, lease: { epoch: 1, owner: 'worker-1', expiresAt: now }, criteria: [], actionQueue: { actions: [], history: [] }, gates: [], observation: { pass: 0 } as any });
   await store.pool.query('INSERT INTO work_items(id, document) VALUES($1,$2)', [id, JSON.stringify(work)]);
 
   const insertWhole = async (kind: string, daysAgo: number, mutate: () => void) => {
@@ -231,13 +221,7 @@ test('integration:compaction-clears-backlog-per-pass — one compaction pass rem
   for (let i = 0; i < items; i++) {
     const id = randomUUID();
     itemIds.push(id);
-    const doc = {
-      id, key: `GY-BL${i}`, title: `Backlog ${i}`, type: 'feature', priority: 2, stage: 'build',
-      ready: true, revision: 1, createdAt: now, updatedAt: now, epoch: 1, lease: null,
-      submission: null, workspaces: [], dependencies: [], evidence: [],
-      criteria: [{ id: 'AC-1', text: pad, proofs: ['integration:x'] }],
-      actionQueue: { actions: [] }, gates: [], observation: { pass: 0 },
-    };
+    const doc = workFixture({ id, key: `GY-BL${i}`, title: `Backlog ${i}`, stage: 'build', createdAt: now, updatedAt: now, epoch: 1, criteria: [{ id: 'AC-1', text: pad, proofs: ['integration:x'] }], actionQueue: { actions: [], history: [] }, gates: [], observation: { pass: 0 } as any });
     await store.pool.query('INSERT INTO work_items(id, document) VALUES($1,$2)', [id, JSON.stringify(doc)]);
     await store.pool.query(
       `INSERT INTO events(work_id, actor, kind, payload, created_at) VALUES($1,'fixture','create',$2, now() - interval '30 days')`,

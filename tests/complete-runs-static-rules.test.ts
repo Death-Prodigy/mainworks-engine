@@ -10,6 +10,7 @@ import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import type { Principal } from '../src/model.js';
 import type { Store } from '../src/store.js';
 import { useTestStore } from './helpers/test-store.js';
+import { workFixture } from './helpers/work-fixture.js';
 import { git } from './helpers/git-repo.js';
 import { commitFiles, preflightRepo, runComplete as runCompleteCli, stubContext } from './helpers/complete-preflight.js';
 
@@ -43,12 +44,7 @@ test('integration:complete-runs-static-rules — complete refuses a head adding 
     'tests/proof.test.ts': "import { test } from 'node:test';\ntest('integration:complete-runs-static-rules — works', () => {});\n",
   }, 'add old-name line');
 
-  const work = {
-    id: 'id-1',
-    key: 'GY-1',
-    type: 'chore',
-    criteria: [{ id: 'AC-1', text: 'Runs static rules', proofs: ['integration:complete-runs-static-rules'] }],
-  };
+  const work = workFixture({ id: 'id-1', key: 'GY-1', type: 'chore', criteria: [{ id: 'AC-1', text: 'Runs static rules', proofs: ['integration:complete-runs-static-rules'] }] });
 
   {
     const { context, calls } = stubContext(root, badHead);

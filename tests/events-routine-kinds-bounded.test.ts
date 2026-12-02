@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { useTestStore } from './helpers/test-store.js';
+import { workFixture } from './helpers/work-fixture.js';
 import type { Store } from '../src/store.js';
 import { compactLedger, ledgerCompactedKind } from '../src/store/compaction.js';
 
@@ -20,8 +21,7 @@ useTestStore('events-routine-kinds-bounded', {}, ctx => { store = ctx.store; });
 test('integration:events-routine-kinds-bounded — compaction removes only routine rows older than 7 days, keeps every history row and every newer row, and records the run', async () => {
   const id = randomUUID();
   const now = new Date().toISOString();
-  const work = { id, key: 'GY-R1', title: 'Routine kinds', type: 'feature', priority: 3, stage: 'build', ready: true, revision: 1, createdAt: now, updatedAt: now,
-    epoch: 1, lease: null, submission: null, workspaces: [], dependencies: [], evidence: [], criteria: [], actionQueue: { actions: [] }, gates: [] };
+  const work = workFixture({ id, key: 'GY-R1', title: 'Routine kinds', priority: 3, stage: 'build', createdAt: now, updatedAt: now, epoch: 1, criteria: [], actionQueue: { actions: [], history: [] }, gates: [] });
   await store.pool.query('INSERT INTO work_items(id, document) VALUES($1,$2)', [id, JSON.stringify(work)]);
   // Each row at `daysAgo`: a whole row carries the item's document, a delta row what changed since the last whole row (as `save` writes them).
   let base = 0;

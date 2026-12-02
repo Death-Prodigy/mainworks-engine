@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { completeCommand } from '../src/cli/complete.js';
 import { commitFiles, preflightRepo, stubContext } from './helpers/complete-preflight.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 test('integration:complete-resolves-dotted-imports — complete accepts ../modules/user/user.route when user.route.ts exists and refuses an unresolved import', async () => {
   const { root, head: validHead } = await preflightRepo({
@@ -17,12 +18,7 @@ test('integration:complete-resolves-dotted-imports — complete accepts ../modul
     headMessage: 'add dotted extensionless import\n\nAC-1 — met: dotted import resolves',
   });
 
-  const work = {
-    id: 'id-1',
-    key: 'GY-1',
-    type: 'bug',
-    criteria: [{ id: 'AC-1', text: 'Resolves dotted extensionless imports', proofs: ['integration:complete-resolves-dotted-imports'] }],
-  };
+  const work = workFixture({ id: 'id-1', key: 'GY-1', type: 'bug', criteria: [{ id: 'AC-1', text: 'Resolves dotted extensionless imports', proofs: ['integration:complete-resolves-dotted-imports'] }] });
 
   {
     const { context, calls } = stubContext(root, validHead);

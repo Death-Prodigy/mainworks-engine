@@ -8,8 +8,8 @@ import { mergeOne, mergeRecordKinds, type MergeRecordEvent, type MergeTrialInput
 import { foldMergeLedger } from '../src/model-boundary/merge-ledger.js';
 import { defaultChildRun } from '../src/child-runner.js';
 import { loopConfig } from './helpers/loop-fixture.js';
-import type { Work } from '../src/model.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3120 AC-1: a head whose trial passed lands without another trial when main has moved. Against a
 // real bare origin, main gains a commit while the head's trial runs; the leased push is rejected, the
@@ -33,9 +33,8 @@ async function fixture(label: string) {
     return git(other, 'rev-parse', 'HEAD');
   };
   const candidate = { sha: head, baseSha: baseTip, pr: 1, branch: 'graphyard/gy-1-1', author: 'worker' };
-  const work = { id: 'w1', key: 'GY-1', title: 'The item', type: 'feature', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }], submission: { epoch: 1, pr: 1 }, candidate,
-    observation: { source: 'control-plane', candidate, files: ['item.txt'], scopeFiles: [{ path: 'item.txt' }], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, at: new Date().toISOString() },
-    gates: [], policy: { checks: ['test'], review: true }, epoch: 1, policyRevision: 1, mergeLedger: null } as unknown as Work;
+  const work = workFixture({ id: 'w1', key: 'GY-1', title: 'The item', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:item-works'] }], submission: { epoch: 1, pr: 1 }, candidate,
+    observation: { source: 'control-plane', candidate, files: ['item.txt'], scopeFiles: [{ path: 'item.txt' }], checks: [], reviews: [], merged: false, mergeSha: null, mergeable: true, protected: false, at: new Date().toISOString() } as any, gates: [], epoch: 1, mergeLedger: null });
   const events: { kind: string; payload: unknown; work: string }[] = [], trials: MergeTrialInput[] = [];
   const config = loopConfig({ credentialFile: '/unused', cliPath: '/unused', githubAppId: 1, hostId: 'fixture', masterAgentName: 'fixture', run: { mergeWriter: { deployKeyFile: join(directory, 'unused-key') } } });
   let duringTrial = async () => {};

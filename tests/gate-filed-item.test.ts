@@ -13,6 +13,7 @@ import { proofPassesOnBasePrefix } from '../src/model/rework-ground.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3160: an item the batch gate files binds a pinning test named from its check, so its bug trial reproduces the defect on base.
 
@@ -65,8 +66,7 @@ const run: ChildRun = async (command, args, options) => {
 async function merge(repo: Awaited<ReturnType<typeof repository>>, criteria: Work['criteria']) {
   const reads = mergeWriterReads(config, repo.root, run, { base: await temporaryDirectory('gate-filed-trials', tmpdir()), record: async () => {}, environment: { PATH: process.env.PATH! } });
   const ports = mergePortsFixture({ now: () => Date.parse('2030-01-01T00:00:00Z'), fetch: async () => repo.base, merge: reads.merge, trial: reads.trial });
-  const work = { id: 'w-3160', key: 'GY-3160', type: 'bug', title: filing.title, candidate: { sha: repo.head, baseSha: repo.base, pr: 1, branch: 'graphyard/gy-3160-1', author: 'worker' },
-    submission: { epoch: 1, pr: 1 }, criteria } as unknown as Work;
+  const work = workFixture({ id: 'w-3160', key: 'GY-3160', type: 'bug', title: filing.title, candidate: { sha: repo.head, baseSha: repo.base, pr: 1, branch: 'graphyard/gy-3160-1', author: 'worker' }, submission: { epoch: 1, pr: 1 }, criteria });
   return mergeOne(ports, work);
 }
 

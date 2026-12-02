@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { withDatabase } from './helpers/postgres.js';
+import { workFixture } from './helpers/work-fixture.js';
 import { resolvedPayloadSql } from '../src/store.js';
 import { compactLedger, compactionLine, lastCompaction, ledgerCompactedKind } from '../src/store/compaction.js';
 import type { Work } from '../src/model.js';
@@ -36,13 +37,7 @@ test('integration:compaction-resumes-across-restart — a pass interrupted after
   for (let i = 0; i < 4; i++) {
     const id = randomUUID();
     itemIds.push(id);
-    const doc = {
-      id, key: `GY-RR${i}`, title: `Resume ${i}`, type: 'feature', priority: 2, stage: 'build',
-      ready: true, revision: 1, createdAt: now, updatedAt: now, epoch: 1, lease: null,
-      submission: null, workspaces: [], dependencies: [], evidence: [],
-      criteria: [{ id: 'AC-1', text: pad, proofs: ['integration:compaction-resumes-across-restart'] }],
-      actionQueue: { actions: [] }, gates: [], observation: { pass: 0 },
-    };
+    const doc = workFixture({ id, key: `GY-RR${i}`, title: `Resume ${i}`, stage: 'build', createdAt: now, updatedAt: now, epoch: 1, criteria: [{ id: 'AC-1', text: pad, proofs: ['integration:compaction-resumes-across-restart'] }], actionQueue: { actions: [], history: [] }, gates: [], observation: { pass: 0 } as any });
     await store.pool.query('INSERT INTO work_items(id, document) VALUES($1,$2)', [id, JSON.stringify(doc)]);
     await store.pool.query(
       `INSERT INTO events(work_id, actor, kind, payload, created_at) VALUES($1,'fixture','create',$2, now() - interval '30 days')`,

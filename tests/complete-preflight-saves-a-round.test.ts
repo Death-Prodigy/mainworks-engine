@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { listen } from './helpers/http-server.js';
 import { commitFiles, preflightRepo, runComplete as runCompleteCli } from './helpers/complete-preflight.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3638 AC-2: a stub Builder submits a head whose proof id is missing from its test title.
 // complete refuses within 10 seconds naming the proof id, the item stays in build with the same
@@ -11,15 +12,7 @@ import { commitFiles, preflightRepo, runComplete as runCompleteCli } from './hel
 const proofId = 'unit:stub-builder-proof';
 
 async function stubPlane() {
-  const item = {
-    id: 'id-1',
-    key: 'GY-1',
-    type: 'bug',
-    stage: 'build',
-    lease: { epoch: 1, owner: 'stub-builder' },
-    submission: null as null | { epoch: number; head: string },
-    criteria: [{ id: 'AC-1', text: 'Stub builder proof', proofs: [proofId] }],
-  };
+  const item: any = workFixture({ id: 'id-1', key: 'GY-1', type: 'bug', stage: 'build', lease: { epoch: 1, owner: 'stub-builder' } as any, criteria: [{ id: 'AC-1', text: 'Stub builder proof', proofs: [proofId] }] });
   const requests: { method: string; url: string; body?: any }[] = [];
   const { url, close } = await listen(async (req, res) => {
     res.on('error', () => {});

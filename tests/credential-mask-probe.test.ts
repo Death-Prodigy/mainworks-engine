@@ -12,9 +12,9 @@ import { readAccountStartFailures } from '../src/master/dispatch.js';
 import { cycleBaseTip } from '../src/master/worktrees.js';
 import { WorkerSandboxError } from '../src/worker-sandbox.js';
 import { registryFixture } from './helpers/registry-fixture.js';
-import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3228: before a session starts, the launch asks the sandbox it built whether it can still
 // read a masked credential location that exists. One that can refuses the launch naming the
@@ -107,8 +107,7 @@ test('unit:tests/credential-mask-probe.test.ts — a worker dispatch whose sandb
     writeFileSync(join(f.root, '.graphyard/master.json'), JSON.stringify(config));
     const now = new Date().toISOString();
     await cycleBaseTip(f.root, config.baseBranch, now, async () => f.git('rev-parse', 'HEAD'));
-    const item = { id: 'work-1', key: 'GY-1', title: 'Bootstrap', type: 'bug', description: '', priority: 1, dependencies: [], criteria: [{ id: 'AC-1', text: 'Specified work', proofs: ['e2e:fixture'] }],
-      policy: { checks: [], review: true }, stage: 'ready', epoch: 0, ready: true, lease: null, blocker: null, workspaces: [], gates: [{ name: 'ready', passed: true, reasons: [] }] } as unknown as Work;
+    const item = workFixture({ id: 'work-1', key: 'GY-1', title: 'Bootstrap', type: 'bug', priority: 1, criteria: [{ id: 'AC-1', text: 'Specified work', proofs: ['e2e:fixture'] }], policy: { checks: [], review: true } });
     const registry = registryFixture(config.hostId!, ['claude']);
     const released: (string | undefined)[] = [];
     await assert.rejects(dispatchWork(f.root, item, profile, { allWork: [item], observedAt: now, headless: async () => { throw new Error('No runtime should start'); },

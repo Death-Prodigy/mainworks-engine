@@ -9,16 +9,14 @@ import type { Work } from '../src/model.js';
 import { commandCase, cycleUntil, git, pipelineWorld, repository, worldLoop } from './helpers/pipeline-world.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gatePortsFixture, gateRecord } from './helpers/gate-world.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-4337: Before bisecting, and between bisect steps, the release check runs the failing checks
 // once on main's newest tip; if they pass there, it drops the bisect, reverts nothing, and verifies
 // the newest tip instead. If they still fail there, it bisects and reverts as today. One log line
 // names which happened and the tip it checked.
 
-const item = (key: string, proofs: string[]): Work => ({
-  id: `work-${key}`, key, title: `${key} change`, description: `${key} change`, type: 'feature', priority: 2,
-  criteria: [{ id: 'AC-1', text: `${key} works`, proofs }], mergeLedger: null,
-} as unknown as Work);
+const item = (key: string, proofs: string[]): Work => workFixture({ id: `work-${key}`, key, title: `${key} change`, description: `${key} change`, criteria: [{ id: 'AC-1', text: `${key} works`, proofs }], mergeLedger: null });
 const sha = (n: number) => `${n}`.repeat(40).slice(0, 40);
 const landing = (n: number): ServeLanding => ({
   sha: sha(n), before: sha(n - 1), subject: `Merge GY-${n}`, item: item(`GY-${n}`, [`e2e:case-${n}`]),

@@ -4,6 +4,7 @@ import { mergeQueue } from '../src/merge-writer/executor.js';
 import { effectivePriority } from '../src/model/merge-queue.js';
 import { livenessOf } from '../src/model-boundary/liveness.js';
 import type { Work } from '../src/model.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3695: the merge queue ages — a head counts one priority level higher per full hour it has waited for its trial, never above 1; priority 0 keeps 0.
 
@@ -11,12 +12,8 @@ const start = Date.parse('2030-04-01T00:00:00Z');
 const minute = 60_000;
 const iso = (at: number) => new Date(at).toISOString();
 const candidate = (n: number, at: number) => ({ sha: `${n}`.padStart(40, 'a'), baseSha: 'b'.repeat(40), pr: n, branch: `graphyard/gy-${n}-1`, author: 'worker', createdAt: iso(at) });
-const head = (n: number, priority: number, submittedAt: number, title = `Feature ${n}`) => ({
-  id: `w${n}`, key: `GY-${n}`, title, priority, stage: 'build', createdAt: iso(submittedAt), stageEnteredAt: iso(submittedAt), updatedAt: iso(submittedAt),
-  submission: { epoch: 1, pr: n }, candidate: candidate(n, submittedAt), reworkRequested: false,
-  observation: { source: 'control-plane', candidate: candidate(n, submittedAt), merged: false },
-  gates: [{ name: 'build', passed: true, reasons: [] }, { name: 'review', passed: true, reasons: [] }],
-}) as unknown as Work;
+const head = (n: number, priority: number, submittedAt: number, title = `Feature ${n}`): Work => workFixture({ id: `w${n}`, key: `GY-${n}`, title, priority, stage: 'build', createdAt: iso(submittedAt), stageEnteredAt: iso(submittedAt), updatedAt: iso(submittedAt),
+  submission: { epoch: 1, pr: n }, candidate: candidate(n, submittedAt), observation: { source: 'control-plane', candidate: candidate(n, submittedAt), merged: false } as any, gates: [{ name: 'build', passed: true, reasons: [] }, { name: 'review', passed: true, reasons: [] }] });
 const order = (work: Work[], now = start) => mergeQueue(work, {}, now).queue.map(entry => entry.key);
 
 test('unit:merge-queue-ages — a priority 2 head that waited 61 minutes is trialled before a fresh priority 1 head', () => {
@@ -43,8 +40,7 @@ test('unit:merge-queue-ages — equal effective priority falls back to oldest fi
 });
 
 test('unit:merge-queue-ages — a queued head (trial, its proofs and push still owed) is a wait on the merge writer that goes stale only after 2 hours', () => {
-  const item = { ...head(1, 2, start), stage: 'review', ready: true, type: 'feature', epoch: 1, revision: 1, policyRevision: 1, criteria: [{ id: 'AC-1', text: 'Specified work', proofs: ['e2e:fixture'] }],
-    dependencies: [], evidence: [], workspaces: [], violations: [], blocker: null, lease: null, policy: { checks: [], review: true } } as unknown as Work, sha = item.candidate!.sha.slice(0, 12);
+  const item = { ...head(1, 2, start), stage: 'review', epoch: 1, criteria: [{ id: 'AC-1', text: 'Specified work', proofs: ['e2e:fixture'] }], policy: { checks: [], review: true } } as Work, sha = item.candidate!.sha.slice(0, 12);
   item.gates.push({ name: 'test', passed: false, reasons: [`merge writer has not trialled ${sha} on bbbbbbbbbbbb`] },
     { name: 'acceptance', passed: false, reasons: ['AC-1: e2e:fixture needs trusted passing evidence, with executed > 0 and skipped = 0, for this candidate and policy'] },
     { name: 'merge', passed: false, reasons: [`merge writer has not pushed ${sha}`] });

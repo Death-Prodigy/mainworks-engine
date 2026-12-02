@@ -12,6 +12,7 @@ import { masterGuide } from '../src/master/guide.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3168: a feature's head adds or changes an e2e case its criteria name, read from real git
 // merges through the production merge port; the trial itself is stood in for as passing.
@@ -36,8 +37,7 @@ async function merge(type: Work['type'], proofs: string[], change: (root: string
   const passing = Object.fromEntries(proofs.map(proof => [proof, { executed: 1, failed: 0 }]));
   const ports = mergePortsFixture({ now: () => Date.parse('2030-01-01T00:00:00Z'), fetch: async () => base, merge: reads.merge,
     trial: async () => ({ build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: [], proofs: passing }) });
-  return mergeOne(ports, { id: 'w-3168', key: 'GY-3168', type, title: 'grow', candidate: { sha: head, baseSha: base, pr: 1, branch: 'graphyard/gy-3168-1', author: 'worker' },
-    submission: { epoch: 1, pr: 1 }, criteria: [{ id: 'AC-1', text: 'it grows', proofs }] } as unknown as Work);
+  return mergeOne(ports, workFixture({ id: 'w-3168', key: 'GY-3168', type, title: 'grow', candidate: { sha: head, baseSha: base, pr: 1, branch: 'graphyard/gy-3168-1', author: 'worker' }, submission: { epoch: 1, pr: 1 }, criteria: [{ id: 'AC-1', text: 'it grows', proofs }] }));
 }
 
 const refusal = (...proofs: string[]) => `trial failed: ${proofs.join(', ')}: a feature's head must add or change one of their cases under e2e/cases/`;

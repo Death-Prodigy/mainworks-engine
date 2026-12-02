@@ -8,6 +8,7 @@ import { createWorktree } from '../src/cli/workspace-worktree.js';
 import type { CliContext } from '../src/cli/context.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-2017: a control-plane rework workspace starts from the head Mainworks registered at the last
 // submission, read from the shared object store. It needs no pull-request observation and runs no
@@ -43,14 +44,8 @@ async function repository() {
 }
 
 /** The work as a rework dispatch reads it: submitted, the candidate bound (or cleared), both attempts' workspace records. */
-const item = (workRoot: string, candidate: { sha: string } | null, head: string) => ({
-  id: 'id-1', key: 'GY-1',
-  submission: { epoch: 1, pr: 7 },
-  candidate: candidate && { pr: 7, baseSha: 'a'.repeat(40), author: 'worker-a', branch, ...candidate },
-  lease: { owner: 'worker-a', epoch: 2, expiresAt: new Date(Date.now() + 600_000).toISOString() },
-  epoch: 2,
-  workspaces: [{ host: 'test-host', path: join(workRoot, '.graphyard/worktrees/GY-1-1'), epoch: 1, owner: 'worker-a', branch }],
-});
+const item = (workRoot: string, candidate: { sha: string } | null, head: string) => workFixture({ id: 'id-1', key: 'GY-1', submission: { epoch: 1, pr: 7 }, candidate: candidate && { pr: 7, baseSha: 'a'.repeat(40), author: 'worker-a', branch, ...candidate },
+  lease: { owner: 'worker-a', epoch: 2, expiresAt: new Date(Date.now() + 600_000).toISOString() }, epoch: 2, workspaces: [{ host: 'test-host', path: join(workRoot, '.graphyard/worktrees/GY-1-1'), epoch: 1, owner: 'worker-a', branch }] }) as any;
 
 interface Recorded { path: string; body: any }
 /** The CLI context a launch runs: the server this stub stands for enforces the live lease epoch on every lease mutation. */

@@ -8,14 +8,14 @@ import type { ServeLanding } from '../src/merge-writer/serve-revert.js';
 import type { Work } from '../src/model.js';
 import { commandCase, cycleUntil, deployPass, git, pipelineWorld, repository, worldLoop } from './helpers/pipeline-world.js';
 import { gatePortsFixture, gateRecord } from './helpers/gate-world.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3629: when a gate check passes on the verified commit and still fails after the first
 // bisected culprit is reverted, the gate bisects the reverted tip again and reverts the next
 // culprit; it files the check flaky and exempts it only if no prefix of the reverted tip fails,
 // and never ends that run with outcome retry.
 
-const item = (key: string, proofs: string[]): Work => ({ id: `work-${key}`, key, title: `${key} change`, description: `${key} change`, type: 'feature', priority: 2,
-  criteria: [{ id: 'AC-1', text: `${key} works`, proofs }], mergeLedger: null } as unknown as Work);
+const item = (key: string, proofs: string[]): Work => workFixture({ id: `work-${key}`, key, title: `${key} change`, description: `${key} change`, criteria: [{ id: 'AC-1', text: `${key} works`, proofs }], mergeLedger: null });
 const sha = (n: number) => `${n}`.repeat(40).slice(0, 40);
 const landing = (n: number): ServeLanding => ({ sha: sha(n), before: sha(n - 1), subject: `Merge GY-${n}`, item: item(`GY-${n}`, [`e2e:case-${n}`]) });
 const baseStillFailsText = 'the base tip fails the same checks, so the revert proves nothing yet';

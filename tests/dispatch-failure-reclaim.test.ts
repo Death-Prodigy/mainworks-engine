@@ -14,6 +14,7 @@ import { branchHolders, reclaimBranchHolders } from '../src/worktree-holders.js'
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { git, gitRepo } from './helpers/git-repo.js';
 import { listen } from './helpers/http-server.js';
+import { workFixture } from './helpers/work-fixture.js';
 import { daemonEffectsFixture, dispatchLauncher, dispatchMasterConfig, dispatchTokens, dispatchWorkerProfile, dispatchWorkItem, setupDispatchMaster } from './helpers/dispatch-fixture.js';
 
 // GY-1078: GY-859 waited 5.4 hours through about forty failed dispatches because a session worktree
@@ -51,8 +52,7 @@ async function controlPlane(item: Record<string, unknown>) {
   delete env.GRAPHYARD_TOKEN_FILE; delete env.GRAPHYARD_REQUEST_ID;
   return { env, posted, close: close };
 }
-const item = (lease: { epoch: number; live: boolean }) => ({ id: 'item-7', key: 'GY-7', epoch: 3, submission: null, candidate: null, workspaces: [],
-  lease: { owner: 'worker-a', epoch: lease.epoch, expiresAt: new Date(Date.now() + (lease.live ? 600_000 : -600_000)).toISOString() } });
+const item = (lease: { epoch: number; live: boolean }) => workFixture({ id: 'item-7', key: 'GY-7', epoch: 3, lease: { owner: 'worker-a', epoch: lease.epoch, expiresAt: new Date(Date.now() + (lease.live ? 600_000 : -600_000)).toISOString() } }) as unknown as Record<string, unknown>;
 
 test('unit:worktree-reclaims-rebasing-holder — an abandoned session worktree stuck mid-rebase of the branch is released and the new worktree created; one under a live lease is named and left alone', async () => {
   const branch = 'graphyard/gy-7-3';

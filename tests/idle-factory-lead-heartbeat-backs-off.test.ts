@@ -10,39 +10,13 @@ import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 const startAt = '2026-11-28T12:00:00.000Z';
 const baseSha = 'b'.repeat(40);
 
 function makeItem(overrides: Partial<Work> = {}): Work {
-  return {
-    id: '40103791-2471-49a1-94e4-f69a8f37469a',
-    key: 'GY-2',
-    title: 'Idle factory test item',
-    stage: 'ready',
-    ready: true,
-    epoch: 0,
-    revision: 1000,
-    policyRevision: 1,
-    type: 'feature',
-    priority: 2,
-    criteria: [{ id: 'AC-1', text: 'Works', proofs: ['e2e:smoke'] }],
-    dependencies: [],
-    evidence: [],
-    gates: [],
-    workspaces: [],
-    createdAt: startAt,
-    updatedAt: startAt,
-    stageEnteredAt: startAt,
-    candidate: null,
-    submission: null,
-    lease: null,
-    blocker: null,
-    observation: null,
-    reworkRequested: false,
-    scenarioRequirements: [],
-    ...overrides,
-  } as unknown as Work;
+  return workFixture({ id: '40103791-2471-49a1-94e4-f69a8f37469a', key: 'GY-2', title: 'Idle factory test item', revision: 1000, gates: [], createdAt: startAt, updatedAt: startAt, stageEnteredAt: startAt, ...overrides });
 }
 
 async function createFixture(initialWork: Work[]) {

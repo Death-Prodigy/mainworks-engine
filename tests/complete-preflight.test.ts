@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { completeCommand } from '../src/cli/complete.js';
 import { featureCaseFailure, requiredProofFailure, trialFailureReason } from '../src/merge-writer/executor.js';
 import { preflightRepo, stubContext } from './helpers/complete-preflight.js';
+import { workFixture } from './helpers/work-fixture.js';
 
 // GY-3638: complete refuses in seconds what the merge writer would refuse after review, the queue
 // and trial start-up — a missing proof id, a missing feature E2E case, a merge conflict against
@@ -24,10 +25,7 @@ test('unit:complete-preflight-refuses-what-the-trial-would — refuses missing p
     const { root, head } = await fixtureRepo('preflight-missing-proof', { 'src/a.ts': 'export const a = 1;\n' }, {
       'tests/a.test.ts': "import { test } from 'node:test';\ntest('unlabeled case', () => {});\n",
     });
-    const work = {
-      id: 'id-1', key: 'GY-1', type: 'bug',
-      criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:missing-proof-id'] }],
-    };
+    const work = workFixture({ id: 'id-1', key: 'GY-1', type: 'bug', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:missing-proof-id'] }] });
     const { context, calls } = stubContext(root, head);
     const started = performance.now();
     await assert.rejects(
@@ -46,13 +44,7 @@ test('unit:complete-preflight-refuses-what-the-trial-would — refuses missing p
     const { root, head } = await fixtureRepo('preflight-missing-e2e', { 'src/a.ts': 'export const a = 1;\n' }, {
       'tests/a.test.ts': "import { test } from 'node:test';\ntest('unit:feature-proof — works', () => {});\n",
     });
-    const work = {
-      id: 'id-2', key: 'GY-2', type: 'feature',
-      criteria: [
-        { id: 'AC-1', text: 'Unit', proofs: ['unit:feature-proof'] },
-        { id: 'AC-2', text: 'E2E', proofs: ['e2e:feature-case'] },
-      ],
-    };
+    const work = workFixture({ id: 'id-2', key: 'GY-2', criteria: [{ id: 'AC-1', text: 'Unit', proofs: ['unit:feature-proof'] }, { id: 'AC-2', text: 'E2E', proofs: ['e2e:feature-case'] }] });
     const { context, calls } = stubContext(root, head);
     const started = performance.now();
     await assert.rejects(
@@ -74,10 +66,7 @@ test('unit:complete-preflight-refuses-what-the-trial-would — refuses missing p
       { 'src/shared.ts': 'export const v = 1;\n', 'tests/a.test.ts': "import { test } from 'node:test';\ntest('unit:conflict-proof — works', () => {});\n" },
       { 'src/shared.ts': 'export const v = 2;\n' },
     );
-    const work = {
-      id: 'id-3', key: 'GY-3', type: 'bug',
-      criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:conflict-proof'] }],
-    };
+    const work = workFixture({ id: 'id-3', key: 'GY-3', type: 'bug', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:conflict-proof'] }] });
     const { context, calls } = stubContext(root, head);
     const started = performance.now();
     await assert.rejects(
@@ -100,10 +89,7 @@ test('unit:complete-preflight-refuses-what-the-trial-would — refuses missing p
       'tests/ci-shards.test.ts': "import { test } from 'node:test';\ntest('shards ok', () => {});\n",
       'tests/a.test.ts': "import { test } from 'node:test';\ntest('unit:fast-gate-proof — works', () => {});\n",
     });
-    const work = {
-      id: 'id-4', key: 'GY-4', type: 'bug',
-      criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:fast-gate-proof'] }],
-    };
+    const work = workFixture({ id: 'id-4', key: 'GY-4', type: 'bug', criteria: [{ id: 'AC-1', text: 'Works', proofs: ['unit:fast-gate-proof'] }] });
     const { context, calls } = stubContext(root, head);
     await assert.rejects(
       completeCommand.run(context, work as never),
@@ -122,13 +108,7 @@ test('unit:complete-preflight-refuses-what-the-trial-would — refuses missing p
       'tests/a.test.ts': "import { test } from 'node:test';\ntest('unit:clean-proof — works', () => {});\n",
       'e2e/cases/clean-case.json': JSON.stringify({ id: 'clean-case', title: 'Clean case', target: 'any', steps: [{ kind: 'command', run: 'true' }] }) + '\n',
     });
-    const work = {
-      id: 'id-5', key: 'GY-5', type: 'feature',
-      criteria: [
-        { id: 'AC-1', text: 'Unit', proofs: ['unit:clean-proof'] },
-        { id: 'AC-2', text: 'E2E', proofs: ['e2e:clean-case'] },
-      ],
-    };
+    const work = workFixture({ id: 'id-5', key: 'GY-5', criteria: [{ id: 'AC-1', text: 'Unit', proofs: ['unit:clean-proof'] }, { id: 'AC-2', text: 'E2E', proofs: ['e2e:clean-case'] }] });
     const { context, calls } = stubContext(root, head);
     const started = performance.now();
     await completeCommand.run(context, work as never);
