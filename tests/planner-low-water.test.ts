@@ -29,7 +29,7 @@ const fixture = (options: { work: Work[]; workers?: number }) =>
   });
 
 test(`${proof} — two ready items with free builder slots launches one planner session under the 2-hour cooldown and 3-draft cap`, async () => {
-  const f = await fixture({ work: [makeWork('GY-501'), makeWork('GY-502')], workers: 4 });
+  const f = await fixture({ work: [makeWork('GY-501'), makeWork('GY-502')], workers: 1 });
 
   await f.cycle();
   assert.equal(f.prompts.length, 1, 'launches one planner session when two ready items exist with free builder slots');

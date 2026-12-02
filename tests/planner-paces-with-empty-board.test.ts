@@ -35,7 +35,7 @@ test(`${proof} — on an empty board with free slots the planner runs again at 3
     closure: { at: new Date(start - 30 * minute).toISOString(), reason: 'Out of scope', by: 'lead' } as Work['closure'],
   });
 
-  const f = await fixture({ work: [delivered, closedDraft], workers: 4 });
+  const f = await fixture({ work: [delivered, closedDraft], workers: 1 });
 
   // Run 1: empty board with free builder slots files at most 3 drafts.
   await f.cycle();
@@ -60,7 +60,7 @@ test(`${proof} — on an empty board with free slots the planner runs again at 3
 });
 
 test(`${proof} — with ready work the 2-hour cooldown is unchanged`, async () => {
-  const f = await fixture({ work: [makeWork('GY-501')], workers: 4 });
+  const f = await fixture({ work: [makeWork('GY-501')], workers: 1 });
 
   await f.cycle();
   assert.equal(f.prompts.length, 1, 'planner runs initially under low-water with one ready item');
@@ -84,7 +84,7 @@ test(`${proof} — with releasable backlog work or no free builder slots the 2-h
     ready: false,
     criteria: [{ id: 'AC-1', text: 'Ready to release', proofs: ['unit:x'] }],
   });
-  const withReleasable = await fixture({ work: [releasable], workers: 4 });
+  const withReleasable = await fixture({ work: [releasable], workers: 1 });
 
   await withReleasable.cycle();
   assert.equal(withReleasable.prompts.length, 1, 'planner runs initially when readyCount is 0 and slots are free');

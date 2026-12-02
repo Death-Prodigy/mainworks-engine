@@ -94,7 +94,7 @@ export async function runPlanner(
     const starvedNow = Date.now();
     const withStarved = (window: FlowNumbers | undefined, hours: number, fromInput: number | null | undefined): FlowNumbers | null =>
       window ? { ...window, starvedShare: window.starvedShare !== undefined ? window.starvedShare : fromInput !== undefined ? fromInput : starvedShare(daemonState?.supplyHistory ?? [], hours, starvedNow) } : null;
-    const prompt = plannerPrompt({ main: readGateRecord(gateRecordPath(root)), brief, flow6h: withStarved(flowReport?.['6h'], 6, input.starvedShare6h), flow24h: withStarved(flowReport?.['24h'], 24, input.starvedShare24h), trialCriticalPath, growingSourceFiles, testSelection, openTitles: input.openTitles, deliveredTitles, closedDrafts });
+    const prompt = plannerPrompt({ main: readGateRecord(gateRecordPath(root)), brief, flow6h: withStarved(flowReport?.['6h'], 6, input.starvedShare6h), flow24h: withStarved(flowReport?.['24h'], 24, input.starvedShare24h), trialCriticalPath, growingSourceFiles, testSelection, openTitles: input.openTitles, deliveredTitles, closedDrafts, freeSlots: input.freeSlots });
 
     let captured = '';
     const baseExec = deps.headless ?? defaultHeadlessExec();
@@ -155,7 +155,7 @@ export async function runPlanner(
 
     const rawOutput = captured || ended.output;
     const reply = runtimeReport(rawOutput).reply ?? rawOutput;
-    const drafts = parsePlannerDrafts(reply);
+    const drafts = parsePlannerDrafts(reply, { freeSlots: input.freeSlots });
     const filed: string[] = [];
     let dropped = 0;
     for (const [index, draft] of drafts.entries()) {
