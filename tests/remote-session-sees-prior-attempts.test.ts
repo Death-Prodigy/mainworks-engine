@@ -74,7 +74,7 @@ before(async () => {
   git(mainRepo, 'commit', '-qm', 'epoch 3 commit');
   higherEpochHead = git(mainRepo, 'rev-parse', 'HEAD');
 
-  // An unrelated non-graphyard branch — must NOT be copied.
+  // An unrelated feature branch — must NOT be copied.
   git(mainRepo, 'checkout', '-qb', 'feature/unrelated', baseTip);
   await writeFile(join(mainRepo, 'unrelated.txt'), 'unrelated work\n');
   git(mainRepo, 'add', 'unrelated.txt');
