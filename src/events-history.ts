@@ -37,7 +37,7 @@ export interface EventHistoryQuery {
   order: 'asc' | 'desc';
   /** Routine rows are excluded unless the caller asks for them explicitly. */
   routine: 'exclude' | 'include';
-  /** `full` keeps the event's whole payload; `details` drops the work snapshot it embeds; `stage` is the snapshot's stage alone. */
+  /** `full` keeps the event's whole payload; `details` drops the work snapshot it embeds, and a review verdict answers with its verdict; `stage` is the snapshot's stage alone. */
   payload: 'full' | 'details' | 'stage' | 'none';
   /**
    * `rows` answers with the event array alone; `history` adds paging and the routine summary;
@@ -86,6 +86,14 @@ export function eventSelection(query: Pick<EventHistoryQuery, 'kinds' | 'routine
 interface Sql { text: string; values: unknown[] }
 const builder = () => { const values: unknown[] = []; return { values, param: (value: unknown) => `$${values.push(value)}` }; };
 
+/**
+ * The details a `details` read returns for a row. A save keeps its own under `details`; a
+ * `review.verdict` row (server/review-verdict.ts) stores its verdict at the top of its payload,
+ * so the read answers with the verdict as recorded — its event, the reviewed head and its body —
+ * instead of the null it answered before (GY-4596).
+ */
+const eventDetailsSql = () => `CASE WHEN kind='review.verdict' THEN jsonb_build_object('event', payload->'event', 'sha', payload->'sha', 'body', payload->'body') ELSE payload->'details' END`;
+
 /** One page of events: bounded, cursor-paged, and ordered by the ledger's own sequence. */
 export function eventHistorySql(query: EventHistoryQuery): Sql {
   const { values, param } = builder();
@@ -97,7 +105,7 @@ export function eventHistorySql(query: EventHistoryQuery): Sql {
   if (query.since) where.push(`created_at>=${param(query.since)}::timestamptz`);
   if (query.until) where.push(`created_at<${param(query.until)}::timestamptz`);
   if (query.cursor) where.push(`seq${query.order === 'asc' ? '>' : '<'}${param(query.cursor)}::bigint`);
-  const columns = query.payload === 'none' ? '' : query.payload === 'details' ? ", payload->'details' AS details"
+  const columns = query.payload === 'none' ? '' : query.payload === 'details' ? `, ${eventDetailsSql()} AS details`
     : query.payload === 'stage' ? `, ${eventStageSql()} AS stage` : `, ${resolvedPayloadSql()} AS payload`;
   const order = query.order === 'asc' ? 'ASC' : 'DESC';
   // Stage reads already have small results. Keep the bounded rows instead of probing each seq again.
