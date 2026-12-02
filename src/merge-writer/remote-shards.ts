@@ -71,7 +71,7 @@ export const localOnlyTestPattern = /docker|bwrap|unshare|landlock|hard-math|del
 export const hostSafeMarker = '// mainworks: runs on a test machine; its local-only words are text, not use.';
 /** GY-4315 / GY-4574: load-generating test files (at most one per machine, never alongside a browser shard) and browser-launching test files (capped per machine). */
 export const loadTestFiles: readonly string[] = [
-  'tests/browser-burst-cause-pinned.test.ts', 'tests/browser-specs-stable-under-load.test.ts', 'tests/db-speed-tests-assert-plans.test.ts', 'tests/events-retention-bounded.test.ts',
+  'tests/browser-burst-cause-pinned.test.ts', 'tests/db-speed-tests-assert-plans.test.ts', 'tests/events-retention-bounded.test.ts',
   'tests/human-decisions-pinned.test.ts', 'tests/image-lock-step-under-load.test.ts', 'tests/locked-read-holds-under-db-load.test.ts', 'tests/master-page-ux-flakes-pinned.test.ts',
   'tests/master-page-ux-load-bounded.test.ts', 'tests/master-page-ux-pane-change-under-load.test.ts', 'tests/master-page-ux-stable.test.ts', 'tests/pane-change-injected-delays.test.ts',
   'tests/reconcile-contention.test.ts', 'tests/session-fair-share-live.test.ts',
