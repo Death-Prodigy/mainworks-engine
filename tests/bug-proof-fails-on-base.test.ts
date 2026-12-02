@@ -7,9 +7,10 @@ import { trialHarness } from '../src/merge-writer/trial-container.js';
 import { tmpdir } from 'node:os';
 import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
-import { mergeOne, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
+import { mergeOne, type MergeRecordEvent } from '../src/merge-writer/executor.js';
 import { masterGuide } from '../src/master/guide.js';
 import { loopConfig } from './helpers/loop-fixture.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { proofPassesOnBasePrefix } from '../src/model/rework-ground.js';
 import type { Work } from '../src/model.js';
 import { runTrial } from '../src/merge-writer/trial.js';
@@ -74,8 +75,7 @@ const run: ChildRun = async (command, args, options) => {
 async function merge(repo: Awaited<ReturnType<typeof repository>>, type: Work['type'], proofs = [proof]) {
   const events: MergeRecordEvent[] = [];
   const reads = mergeWriterReads(config, repo.root, run, { base: await temporaryDirectory('bug-proof-trials', tmpdir()), record: async () => {},  environment: { PATH: process.env.PATH! } });
-  const ports: MergePorts = { baseBranch: 'main', now: () => Date.parse('2030-01-01T00:00:00Z'), fetch: async () => repo.base, merge: reads.merge, trial: reads.trial,
-    push: async () => 'pushed', holds: async () => false, record: async (_work, event) => { events.push(event); } };
+  const ports = mergePortsFixture({ now: () => Date.parse('2030-01-01T00:00:00Z'), fetch: async () => repo.base, merge: reads.merge, trial: reads.trial, record: async (_work, event) => { events.push(event); } });
   const work = { id: 'w-2984', key: 'GY-2984', type, title: 'fix', candidate: { sha: repo.head, baseSha: repo.base, pr: 1, branch: 'graphyard/gy-2984-1', author: 'worker' },
     submission: { epoch: 1, pr: 1 }, criteria: [{ id: 'AC-1', text: 'the bug is fixed', proofs }] } as unknown as Work;
   return { outcome: await mergeOne(ports, work), events };

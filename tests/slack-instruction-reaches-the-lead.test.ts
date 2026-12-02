@@ -8,7 +8,7 @@ import type { Principal } from '../src/model.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { intentCommand } from '../src/cli/master/intent.js';
 import type { MasterSession } from '../src/cli/master/session.js';
 import { installDirectory } from '../src/install/secrets.js';
@@ -62,12 +62,11 @@ test('e2e:slack-instruction-reaches-the-lead — lead slack connect binds a chan
   // Lead › Messages names the Slack person, never the loop's identity.
   assert.deepEqual(messageThreads([message]).map(thread => [thread.peer, thread.entries[0]!.who]), [['Slack: Vish', 'Slack: Vish']]);
   const config = await loadMasterConfig(root), state = emptyDaemonState(config), inputs: string[] = [];
-  const effects: DaemonEffects = {
-    snapshot: () => api('work-snapshot'), agents: () => [{ name: config.masterAgentName, pane_id: 'factory:master', agent: 'claude', agent_status: 'idle' }],
-    credentials: async () => ({}), closeSession: () => {}, dispatch: async () => undefined, persist: async () => {},
+  const effects = loopEffects({
+    snapshot: () => api('work-snapshot'), agents: () => [{ name: config.masterAgentName, pane_id: 'factory:master', agent: 'claude', agent_status: 'idle' }], herdr: undefined,
     masterMessages: async () => (await api('master/messages')).messages,
     masterSession: { wake: async (_pane, text) => { inputs.push(text); }, launch: async () => { throw new Error('the Lead session is live'); } },
-  };
+  });
   for (let cycle = 0; cycle < 3; cycle++) await runCycle(config, state, effects);
   const woke = inputs.filter(input => input.includes('File an item to add dark mode and release it'));
   assert.equal(woke.length, 1, JSON.stringify(inputs));

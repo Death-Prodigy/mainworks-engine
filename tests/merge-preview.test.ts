@@ -5,11 +5,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readlinkSync, symlinkSync } from 'node:fs';
 import { mkdir, readFile, readdir, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { mergeOne, type MergePorts, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
+import { mergeOne, type MergeRecordEvent, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import { openPreview, previewCheckoutPrefix, previewConcurrency, previewReasonLimit, previewSlots, previewWithheld, sweepPreviewCheckouts, type PreviewInput } from '../src/merge-writer/preview.js';
 import { mergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { previewVerdictSchema } from '../src/model-boundary/merge-ledger.js';
 import { loopConfig } from './helpers/loop-fixture.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import type { PreviewableApplication as Application } from '../src/project-applications.js';
 import { tempOwnerMarker, tmpReclaimMinAgeMs, writeTempOwner } from '../src/tmp-reclaim.js';
 import type { Work } from '../src/model.js';
@@ -63,15 +64,11 @@ const work = (files: string[] = ['src/game.ts']): Work => workFixture({
 const passingTrial: MergeTrialRun = { build: 'pass', tests: { passed: 3, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/game.test.ts'], proofs: { 'unit:works': { executed: 1, failed: 0 } } } as MergeTrialRun;
 function ports() {
   const events: MergeRecordEvent[] = [], pushes: string[] = [];
-  const value: MergePorts = {
-    baseBranch: 'main', now: () => fixedNow,
-    fetch: async () => pushes.length ? mergeSha : tip,
-    merge: async () => ({ mergeSha, files: ['src/game.ts'] }),
-    trial: async () => passingTrial,
-    push: async sha => { pushes.push(sha); return 'pushed'; },
-    holds: async () => false,
+  const value = mergePortsFixture({
+    now: () => fixedNow, fetch: async () => pushes.length ? mergeSha : tip, merge: async () => ({ mergeSha, files: ['src/game.ts'] }),
+    trial: async () => passingTrial, push: async sha => { pushes.push(sha); return 'pushed'; },
     record: async (_item, event) => { events.push(event); return {}; },
-  };
+  });
   return { value, events, pushes };
 }
 

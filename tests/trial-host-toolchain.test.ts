@@ -5,8 +5,9 @@ import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ChildProcessError, defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { runTrial, trialHomeVariables, trialHiddenPaths, trialAttempts, TrialRunnerError } from '../src/merge-writer/trial.js';
-import { mergeOne, trialFailureReason, type MergePorts, type MergeRecordEvent } from '../src/merge-writer/executor.js';
+import { mergeOne, trialFailureReason, type MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { gitRepo } from './helpers/git-repo.js';
 
@@ -106,13 +107,11 @@ for (const phase of ['install', 'build'] as const) test(`unit:trial-build-failur
       }
       return defaultChildRun(command, args, options);
     };
-    const ports: MergePorts = {
-      baseBranch: 'main', now: Date.now, fetch: async () => input.mergeSha,
-      merge: async () => ({ mergeSha: input.mergeSha, files: input.changedFiles }),
+    const ports = mergePortsFixture({
+      fetch: async () => input.mergeSha, merge: async () => ({ mergeSha: input.mergeSha, files: input.changedFiles }),
       trial: async () => ({ ...await runTrial({ ...input, run, retries: 1 }), files: [], proofs: {} }),
-      holds: async () => false, push: async () => { throw Error('must not push'); },
-      record: async (_work, event) => { events.push(event); },
-    };
+      push: async () => { throw Error('must not push'); }, record: async (_work, event) => { events.push(event); },
+    });
     await assert.rejects(mergeOne(ports, work), (error: unknown) => {
       assert.ok(error instanceof TrialRunnerError);
       assert.equal(error.phase, phase);
@@ -140,13 +139,11 @@ test('unit:trial-build-failure-names-cause — a real build failure refuses with
   assert.match(reason, /Type error: the merge broke the build/);
   assert.ok(reason.length <= 2000);
   const events: MergeRecordEvent[] = [];
-  const refused = await mergeOne({
-    baseBranch: 'main', now: Date.now, fetch: async () => broken.mergeSha,
-    merge: async () => ({ mergeSha: broken.mergeSha, files: broken.changedFiles }),
+  const refused = await mergeOne(mergePortsFixture({
+    fetch: async () => broken.mergeSha, merge: async () => ({ mergeSha: broken.mergeSha, files: broken.changedFiles }),
     trial: async () => ({ ...result, files: [], proofs: {} }),
-    holds: async () => false, push: async () => { throw Error('must not push'); },
-    record: async (_work, event) => { events.push(event); },
-  }, { ...work, candidate: { ...work.candidate!, sha: broken.mergeSha } });
+    push: async () => { throw Error('must not push'); }, record: async (_work, event) => { events.push(event); },
+  }), { ...work, candidate: { ...work.candidate!, sha: broken.mergeSha } });
   assert.equal(refused.outcome, 'refused');
   const refusal = events.at(-1);
   assert.equal(refusal?.kind === 'refused' && refusal.reason, reason);
@@ -161,13 +158,11 @@ test('unit:trial-build-failure-names-cause — a real build failure refuses with
     const missingResult = await runTrial(missing);
     assert.equal(missingResult.build, 'fail', diagnostic);
     const missingEvents: MergeRecordEvent[] = [];
-    const missingRefusal = await mergeOne({
-      baseBranch: 'main', now: Date.now, fetch: async () => missing.mergeSha,
-      merge: async () => ({ mergeSha: missing.mergeSha, files: missing.changedFiles }),
+    const missingRefusal = await mergeOne(mergePortsFixture({
+      fetch: async () => missing.mergeSha, merge: async () => ({ mergeSha: missing.mergeSha, files: missing.changedFiles }),
       trial: async () => ({ ...missingResult, files: [], proofs: {} }),
-      holds: async () => false, push: async () => { throw Error('must not push'); },
-      record: async (_work, event) => { missingEvents.push(event); },
-    }, { ...work, candidate: { ...work.candidate!, sha: missing.mergeSha } });
+      push: async () => { throw Error('must not push'); }, record: async (_work, event) => { missingEvents.push(event); },
+    }), { ...work, candidate: { ...work.candidate!, sha: missing.mergeSha } });
     assert.equal(missingRefusal.outcome, 'refused', diagnostic);
     const event = missingEvents.at(-1);
     assert.ok(event?.kind === 'refused' && event.reason.includes(diagnostic), diagnostic);

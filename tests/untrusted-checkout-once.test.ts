@@ -6,11 +6,10 @@ import { test } from 'node:test';
 import { checkoutTrustLine, checkoutTrustRefusals, type CheckoutTrustFleet } from '../src/harness.js';
 import { checkoutTrustKey, runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { encodeLoopCheckoutTrust, loopCheckoutTrust } from '../src/model/loop-presence.js';
 import { setupChecklist } from '../src/model/setup-checklist.js';
 import { runUp, upExitCodes, upRequestFromArgs, upStateFile, type UpDependencies, type UpEvent } from '../src/up.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
 import { useTestStore } from './helpers/test-store.js';
 import { apiOk } from './helpers/api.js';
@@ -121,17 +120,12 @@ test('unit:tests/untrusted-checkout-once.test.ts — the loop holds the named ro
   let roleArgs: string[] = [];
   const state: DaemonState = emptyDaemonState(config);
   let launches = 0;
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [], now: new Date(clock).toISOString() }),
-    agents: () => [],
-    herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}),
     dispatch: async () => { throw new Error('the held cycle dispatches no worker'); },
-    closeSession: () => {},
-    persist: async () => {},
     checkoutTrust: () => checkoutTrustRefusals(checkout, fleet([{ name: 'master', accounts: ['claude-a', 'claude-b'], policy: { args: roleArgs } }]), host),
     masterSession: { launch: async () => { launches++; return { agentName: 'graphyard-master-untrusted', pane: 'w1:p1', runtime: 'claude', account: 'claude-a', session: null }; } },
-  };
+  });
   let clock = Date.now();
   const cycle = () => runCycle(config, state, effects, () => clock);
 

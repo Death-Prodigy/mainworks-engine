@@ -13,8 +13,8 @@ import type { Store } from '../src/store.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { daemonEffects, type DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { daemonEffects } from '../src/daemon/effects.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { acquireVerificationSlot, heldSlots, setStrictCap, slotsDirectoryVariable } from '../src/master/verification-slots.js';
 import { trialHotCelsius } from '../src/merge-writer/trial-load.js';
 import type { Principal, Work } from '../src/model.js';
@@ -63,12 +63,9 @@ test(`${proof} — with every heavy-job slot held, the loop submits a recorded f
   const asLoop = async (path: string, data: unknown) => { posts.push({ path, body: data }); const [, id, command] = path.split('/'); return engine.execute(coordinator, command as never, id, data, randomUUID()); };
   const snapshot = async () => ({ work: [work], now: new Date().toISOString() });
   const production = daemonEffects(checkout, () => config, { snapshot, mutate: asLoop });
-  const effects: DaemonEffects = {
-    snapshot, agents: () => [], credentials: async () => ({}), closeSession: () => {},
-    dispatch: async (item: Work) => { launches.push(item.key); },
-    persist: async () => {},
-    resubmit: production.resubmit!,
-  };
+  const effects = loopEffects({
+    snapshot, dispatch: async (item: Work) => { launches.push(item.key); }, resubmit: production.resubmit!,
+  });
   const state = emptyDaemonState(config);
   // One cycle: it settles its own launches, so the resubmission has finished when it returns.
   await runCycle(config, state, effects, () => Date.now());

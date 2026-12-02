@@ -14,10 +14,10 @@ import { cpuCelsius } from '../src/daemon/cpu-pressure.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { MasterConfig, WorkerProfile } from '../src/master/profiles.js';
 import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import { herdrSubcommand, isHerdrCommand } from '../src/master/herdr.js';
 import { repositoryPolicy, setRepositoryPolicy } from '../src/model-boundary/repository-policy.js';
-import type { MergePorts } from '../src/merge-writer/executor.js';
 import type { Principal, Work } from '../src/model.js';
 import { apiOk } from './helpers/api.js';
 
@@ -66,12 +66,8 @@ const makeConfig = (): MasterConfig => loopConfig({ url, credentialFile: join(cr
 /** The loop's effects over this control plane, with the host reading injected and every launch counted. */
 function effects(config: MasterConfig, herdr: { agents: HerdrAgent[] }, reading: () => Promise<{ pressure: string | null; stat: string | null; celsius: number | null } | null>) {
   const seen = { dispatched: [] as string[], trials: 0, closed: [] as string[], ticks: [] as (string | undefined)[], order: [] as string[] };
-  const ports: MergePorts = {
-    baseBranch: 'main', now: () => Date.now(), fetch: async () => tip,
-    merge: async head => ({ mergeSha: sha(`merge:${head}`), files: ['src/app.ts'] }),
-    trial: async () => { seen.trials += 1; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { [proof]: { executed: 1, failed: 0 }, 'e2e:hot-reviews-first': { executed: 1, failed: 0 } } }; },
-    push: async () => 'pushed', holds: async () => false, record: async () => {},
-  };
+  const ports = mergePortsFixture({ fetch: async () => tip,
+    trial: async () => { seen.trials += 1; return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 10, logTail: '', files: ['tests/item.test.ts'], proofs: { [proof]: { executed: 1, failed: 0 }, 'e2e:hot-reviews-first': { executed: 1, failed: 0 } } }; } });
   const daemon = loopEffects({
     snapshot: coordinationSnapshot,
     agents: () => herdr.agents, herdr: () => ({ agents: herdr.agents, available: true }),

@@ -1,4 +1,4 @@
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -6,7 +6,6 @@ import { useTestStore } from './helpers/test-store.js';
 import type { Store } from '../src/store.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { type WorkerProfile } from '../src/master/profiles.js';
 import type { Principal, Work } from '../src/model.js';
 import { coordinationViewHeader } from '../src/server/work-view.js';
@@ -42,15 +41,11 @@ test('integration:release-recorded-hold-edit — the loop releases an unheld ite
   const free = await file('Free item'), held = await file('Held item', { hold: true });
   const profile = { name: 'one', principal: worker.id, agentName: 'agent-one', mode: 'launch', kind: 'claude', credentialFile: '/srv/one.token', agentArgs: [], approvals: 'auto', environment: {} } as WorkerProfile;
   const config = loopConfig({ url, credentialFile: '/outside/c.token', cliPath: '/outside/graphyard.mjs', repository, hostId: 'h', masterAgentName: 'm', autoMerge: true, mergeMethod: 'merge', operatorAgent: { id: loopId, credentialFile: '/outside/o.token' }, workers: [profile, { ...profile, name: 'two', agentName: 'agent-two' }] });
-  const effects: DaemonEffects = {
-    agents: () => [], herdr: () => ({ agents: [], available: true }),
-    credentials: async () => ({}),
+  const effects = loopEffects({
     snapshot: async () => { const snapshot = await call(token(coordinator.id), 'GET', 'work-snapshot'); return { work: snapshot.work as Work[], now: snapshot.now }; },
-    closeSession: () => {},
     release: (item, reason) => call(agentToken, 'POST', `work/${item.id}/ready`, { expectedRevision: item.revision, reason, by: 'loop' }),
     dispatch: async () => { throw new Error('no launch in this test'); },
-    persist: async () => {},
-  };
+  });
   await runCycle(config, emptyDaemonState(config), effects);
   const released = await reload(free.id);
   assert.equal(released.ready, true); assert.equal(released.releasedBy, 'loop'); assert.ok(released.releaseReason);

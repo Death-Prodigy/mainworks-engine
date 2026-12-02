@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import { mergeWriterIdle, mergeWriterStep, trialTimeoutReason, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { TrialTimeoutError } from '../src/merge-writer/trial.js';
-import type { MergePorts, MergeRecordEvent } from '../src/merge-writer/executor.js';
+import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Work } from '../src/model/work.js';
-import { base, cycleConfig, sha, testStageItem, workLedger } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, mergePortsFixture, sha, testStageItem, workLedger } from './helpers/merge-writer-cycle.js';
 
 // GY-2079: a trial timeout measures the host, not the merge, but GY-2053's head timed out twice and
 // was retried first each time, so the serial merge writer delivered nothing for hours while eight
@@ -40,21 +40,13 @@ interface Harness {
 function harness(work: Work[], slowKeys: readonly string[]): Harness {
   const made: Harness = { work, state: emptyDaemonState(config), trials: [], events: [], reworked: [], step: async () => {} };
   const ledger = workLedger(work);
-  const ports: MergePorts = {
-    baseBranch: 'main', now: () => start,
-    fetch: async () => base,
-    merge: async head => ({ mergeSha: sha(`merge:${head}`), files: ['src/app.ts'] }),
+  const ports = mergePortsFixture({ now: () => start,
     trial: async (_mergeSha, _files, picked) => {
       made.trials.push(picked.key);
       if (slowKeys.includes(picked.key)) throw new TrialTimeoutError('tests', 1_200_000, timeoutTail);
       return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: ['src/app.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
     },
-    push: async () => 'pushed', holds: async () => false,
-    record: async (target, event) => {
-      made.events.push({ key: target.key, event });
-      return ledger.record(target, event);
-    },
-  };
+    record: async (target, event) => { made.events.push({ key: target.key, event }); return ledger.record(target, event); } });
   const reads: MergeWriterReads = { ...ports};
   const effects = { mergeWriter: reads, persist: async () => {}, rework: async (picked: Work, reason: string) => { made.reworked.push({ key: picked.key, reason }); } };
   let clock = start;

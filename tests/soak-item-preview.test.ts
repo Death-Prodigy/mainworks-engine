@@ -11,7 +11,7 @@ import { mergeRecordKey, type MergeRecordEvent } from '../src/merge-writer/execu
 import { openPreview, previewCheckoutPrefix, previewRecordAttempts, previewSlots, type ItemPreviewPorts, type OpenedPreview } from '../src/merge-writer/preview.js';
 import { applyPreviewRecord, previewHistoryLimit, previewRecordBodySchema, type ItemPreview } from '../src/project-previews.js';
 import type { ProjectDelivery } from '../src/project-applications.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import type { ChildRun } from '../src/child-runner.js';
 import { until } from './helpers/until.js';
@@ -172,11 +172,10 @@ test('unit:soak-item-preview — a simulated day of item previews on the real lo
   const base = join(root, 'worktrees'); await mkdir(base);
   let now = start;
   const world = new World(() => now, root, base);
-  const effects = { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
+  const effects = loopEffects({
     snapshot: async () => ({ work: world.snapshot(), now: iso(now) }),
-    closeSession: () => {}, dispatch: async () => {},
-    persist: async () => {},
-    github: githubDouble, merge: githubDouble, mergeWriter: world.ports(), decide: async () => ({ id: 'none' }) } as unknown as DaemonEffects;
+    github: githubDouble, merge: githubDouble, mergeWriter: world.ports(), decide: async () => ({ id: 'none' }),
+  } as Partial<DaemonEffects>);
   let state = emptyDaemonState(config);
   const checkouts = async () => (await readdir(base)).filter(name => name.startsWith(previewCheckoutPrefix) && !name.endsWith('.owner'));
   for (let cycle = 0; cycle < cycles; cycle++) {

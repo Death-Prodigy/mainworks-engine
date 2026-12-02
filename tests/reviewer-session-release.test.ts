@@ -14,7 +14,7 @@ import { type MasterConfig } from '../src/master/profiles.js';
 import { readReviewLedger, reconcileReviews } from '../src/reviewer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { registrySlotOf, endRegistrySlot } from '../src/master/registry-slot.js';
 import { fleet, requested } from './helpers/review-fleet.js';
 
@@ -57,22 +57,19 @@ const handle = (requestId: string, kind: 'review' | 'proof', host: string, launc
 /** One cycle over one item, releasing through the fixture's own ledgers into the memory registry. */
 async function closeCycle(root: string, config: MasterConfig, registry: ReturnType<typeof memoryRegistry>, item: Work, agents: unknown[]) {
   const released: { session: string | null; reason: string }[] = [];
-  const effects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [item], now: new Date().toISOString() }),
     agents: () => [...agents] as never[],
     herdr: async () => ({ agents: [...agents] as never[], available: true }),
-    credentials: async () => ({}),
-    closeSession: () => {},
     recordSession: async () => {},
     dispatch: async () => { throw new Error('nothing is dispatched in this cycle'); },
     mergeWriter: null,
-    persist: async () => {},
     releaseRegistrySession: async (session: Parameters<typeof endRegistrySlot>[2], reason: string) => {
       const ended = await endRegistrySlot(root, config, session, reason, registry.client);
       released.push({ session: ended, reason });
       return ended;
     },
-  } as unknown as DaemonEffects;
+  } as unknown as Parameters<typeof loopEffects>[0]);
   await runCycle(config, emptyDaemonState(config), effects);
   return released;
 }

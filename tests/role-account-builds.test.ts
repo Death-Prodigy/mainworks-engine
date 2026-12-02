@@ -11,7 +11,7 @@ import { until } from './helpers/until.js';
 import { AgentRegistry } from '../src/agent-registry.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { daemonEffects } from '../src/daemon/effects-production.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
+import { loopEffects } from './helpers/loop-fixture.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { loadMasterConfig, setupMaster } from '../src/master/config.js';
 import { dispatchWork, prepareWorkerLaunch, workerCommand } from '../src/master/dispatch.js';
@@ -78,13 +78,13 @@ async function cycle(state: ReturnType<typeof emptyDaemonState>) {
   const config = await loadMasterConfig(root);
   const mutate = (path: string, data: unknown) => api('POST', path, data);
   const production = daemonEffects(root, () => config, { snapshot, mutate, headless: spawnHeadless });
-  const effects: DaemonEffects = {
-    snapshot, agents: () => [], herdr: production.herdr, credentials: production.credentials, closeSession: () => {}, recordSession: production.recordSession,
-    registry: production.registry, growWorkers: production.growWorkers, persist: async () => {},
+  const effects = loopEffects({
+    snapshot, herdr: production.herdr, credentials: production.credentials, recordSession: production.recordSession,
+    registry: production.registry, growWorkers: production.growWorkers,
     dispatch: (work, profile, _agents, read, launch) => dispatchWork(root, work, profile, { allWork: read.work, observedAt: read.now, headless: spawnHeadless, startupMs: 500,
       prepare: (at, key, name, _run, claimBy, keep, fetched) => prepareWorkerLaunch(at, key, name, (command, args, options) => command === 'git' && args[0] === 'fetch' ? '' : workerCommand(command, args, options), claimBy, keep, fetched),
       capacity: event => mutate(`work/${work.id}/capacity`, event), ...launch }),
-  };
+  });
   await runCycle(config, state, effects);
 }
 

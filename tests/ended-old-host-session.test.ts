@@ -4,8 +4,7 @@ import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import type { Principal, Work } from '../src/model.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -57,15 +56,13 @@ test('integration:ended-old-host-session — a Done item\'s session left running
   const herdr = [{ name: 'worker-b', pane_id: 'pane-GY-82', agent_status: 'working', agent: 'claude' }];
   const closedPanes: string[] = [];
   const snapshot = async () => ok(coordinator, 'GET', 'work-snapshot') as Promise<{ work: Work[]; now: string }>;
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: (await snapshot()).work, now: new Date().toISOString() }),
     agents: () => herdr as any, herdr: () => ({ agents: herdr as any[], available: true }),
-    credentials: async () => ({}),
     dispatch: async () => { throw new Error('the fixture launches nothing'); },
     closeSession: pane => { closedPanes.push(pane); },
     recordSession: async (target, handle) => { await ok(coordinator, 'POST', `work/${target.id}/session`, handle); },
-    persist: async () => {},
-  };
+  });
   await runCycle(config, emptyDaemonState(config), effects, () => Date.now(), undefined, () => {});
 
   const work = (await snapshot()).work;

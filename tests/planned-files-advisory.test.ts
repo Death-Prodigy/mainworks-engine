@@ -12,8 +12,7 @@ import { Engine } from '../src/engine.js';
 import { Store } from '../src/store.js';
 import { daemonStatePath, emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { type MasterConfig, type WorkerProfile } from '../src/master/profiles.js';
 import { type HerdrAgent } from '../src/master/herdr.js';
 import type { Principal, Work } from '../src/model.js';
@@ -83,12 +82,11 @@ test('integration:planned-files-advisory — overlapping planned or observed fil
   const herdr = { agents: [] as HerdrAgent[] };
   const config = masterConfig();
   const released: string[] = [], claims: string[] = [], log: string[] = [];
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     agents: () => herdr.agents,
     herdr: () => ({ agents: herdr.agents, available: true }),
     credentials: async () => Object.fromEntries(config.workers.map(entry => [entry.name, { available: true, reason: null }])),
     snapshot: snapshotRead,
-    closeSession: () => {},
     release: async (item, reason) => {
       released.push(item.key);
       return ok(agentToken, 'POST', `work/${item.id}/ready`, { expectedRevision: item.revision, reason });
@@ -99,8 +97,7 @@ test('integration:planned-files-advisory — overlapping planned or observed fil
       claims.push(item.key);
       return { pane: `pane-${item.key}`, epoch: claimed.epoch };
     },
-    persist: async () => {},
-  };
+  });
   const state: DaemonState = emptyDaemonState(config);
   const cycle = () => runCycle(config, state, effects, Date.now, undefined, line => log.push(line));
 

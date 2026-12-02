@@ -4,9 +4,8 @@ import { useTestStore } from './helpers/test-store.js';
 import { Store } from '../src/store.js';
 import { emptyDaemonState, type DaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { masterRunSchema } from '../src/master/profiles.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { workerPrompt } from '../src/master/dispatch.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { defaultAttemptBoundMinutes, defaultAttemptCeilingMinutes } from '../src/master/attempt-bound.js';
@@ -69,13 +68,12 @@ test('unit:attempt-bound-extends-while-progressing — an attempt whose worktree
   const state: DaemonState = emptyDaemonState(config);
   let clockNow = now;
   const closed: string[] = [], stops: { key: string; why: string }[] = [];
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => {
       const snap = await apiOk(url, token(coordinator), 'work-snapshot', { headers: { 'X-Graphyard-View': 'coordination' } }) as { work: Work[] };
       return { work: snap.work, now: new Date(clockNow).toISOString() };
     },
     agents: () => herdr as any, herdr: () => ({ agents: herdr as any[], available: true }),
-    credentials: async () => ({}),
     dispatch: async () => { throw new Error('the fixture launches nothing'); },
     closeSession: pane => { closed.push(pane); },
     recordSession: async (target, handle) => { await ok(coordinator, 'POST', `work/${target.id}/session`, handle); },
@@ -90,8 +88,7 @@ test('unit:attempt-bound-extends-while-progressing — an attempt whose worktree
       });
       return { state: 'committed', commit: 'a'.repeat(40), detail: 'kept' };
     },
-    persist: async () => {},
-  };
+  });
 
   // Ten-minute cycles from the claim to half an hour past the eight-hour ceiling.
   for (let step = 1; step <= 51; step++) {

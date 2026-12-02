@@ -31,7 +31,14 @@ reads.launchTrialRun = request => launchTrialRun({
   spawn: ((file: string, args: string[], options: object) => {
     const index = args.findIndex(arg => arg.endsWith('/trial-main.ts'));
     const replaced = [...args];
-    replaced.splice(index, 1, fileURLToPath(new URL('./trial-restart-process.ts', import.meta.url)), 'trial');
+    if (where.trialProcess) {
+      const loader = replaced.indexOf('--import');
+      if (loader >= 0) replaced.splice(loader, 2);
+      const entry = replaced.findIndex(arg => arg.endsWith('/trial-main.ts'));
+      replaced.splice(entry, 1, where.trialProcess, 'trial');
+    } else {
+      replaced.splice(index, 1, fileURLToPath(new URL('./trial-restart-process.ts', import.meta.url)), 'trial');
+    }
     return spawn(file, replaced, options);
   }) as typeof spawn,
 });
@@ -79,5 +86,5 @@ while (!stopped) {
   await (runCycle as (...args: unknown[]) => Promise<unknown>)(
     config, state, effects, Date.now, undefined, (line: string) => console.error(line), undefined, stuckBound,
   );
-  await delay(100);
+  await delay(where.cycleDelayMs ?? 100);
 }

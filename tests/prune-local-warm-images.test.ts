@@ -9,9 +9,8 @@ import { defaultChildRun, type ChildRun } from '../src/child-runner.js';
 import { masterStatusReport } from '../src/cli/master-status.js';
 import { measureDiskUseByKind, reclaimJobLeftovers } from '../src/daemon/disk-headroom.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
 import { emptyDaemonState, writeDaemonState } from '../src/daemon/state.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { type MasterConfig } from '../src/master/profiles.js';
 import { gitRepo } from './helpers/git-repo.js';
 import { temporaryDirectory } from './helpers/temp-dirs.js';
@@ -89,15 +88,15 @@ test('e2e:prune-local-warm-images — one loop reclaim leaves only the kept warm
   const config = loopConfig({ url: 'http://127.0.0.1:5', credentialFile, cliPath: fileURLToPath(new URL('../bin/graphyard.mjs', import.meta.url)), repository: 'owner/warm-images', hostId: 'coord-a', masterAgentName: 'graphyard-master-warm-images', run: { diskFloorGb: 30, worktreeRoot: await temporaryDirectory('warm-images-wt-root') }, githubAppId: undefined }) as MasterConfig;
   const warmInUse = await temporaryDirectory('warm-images-in-use');
   let clock = Date.parse('2030-05-01T00:00:00Z'), sweep = false;
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work: [], now: new Date(clock).toISOString() }),
-    agents: () => [], credentials: async () => ({}), closeSession: () => {}, dispatch: async () => {}, dispatchTick: async () => {}, recordSession: async () => {},
+    dispatchTick: async () => {}, recordSession: async () => {},
     persist: current => writeDaemonState(config, current),
     diskVolumes: async () => [{ path: '/home', freeBytes: 90 * GB }],
     diskUseByKind: () => measureDiskUseByKind({ worktrees: [], trialRuns: [], cliReleases: [] }, docker.run),
     // The sweep is not yet due on the first cycle (it runs at most once an hour), then runs.
     reclaimJobLeftovers: async () => sweep ? reclaimJobLeftovers(docker.run, { temporary: [], checkouts: [], verification: [], warmInUse }) : [],
-  };
+  });
   const warmTotal = async () => ((await masterStatusReport(root, config, async () => { throw new TypeError('fetch failed'); }, async () => '')).diskHeadroom as { top: { kind: string; bytes: number }[] })
     .top.find(entry => entry.kind === 'images: graphyard-warm')?.bytes ?? 0;
 

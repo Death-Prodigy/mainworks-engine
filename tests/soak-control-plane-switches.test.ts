@@ -8,7 +8,7 @@ import { type DaemonEffects } from '../src/daemon/effects.js';
 import { mergeWriterIdle, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { MergeLedgerState } from '../src/model/merge-ledger.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
 
@@ -77,12 +77,12 @@ test('unit:scope-switches-control-plane — a simulated day on the real loop und
   const world = new World(() => now);
   for (let n = 1; n <= items; n++) world.submitted.set(n, start + n * submitEveryMs);
   const scopeSpy = (name: string) => async () => { world.scopeCalls.push(name); throw new Error(`${name} must not run under the control plane`); };
-  const effects = { agents: () => [], herdr: () => ({ agents: [], available: true }), credentials: async () => ({}),
+  const effects = loopEffects({
     snapshot: async () => ({ work: world.snapshot(), now: iso(now) }),
-    closeSession: () => {}, dispatch: async () => {},
-    decisions: async () => ({ decisions: [] }), persist: async () => {},
+    decisions: async () => ({ decisions: [] }),
     github: githubDouble, merge: githubDouble, mergeWriter: world.ports(),
-    decide: scopeSpy('decide') } as unknown as DaemonEffects;
+    decide: scopeSpy('decide'),
+  } as Partial<DaemonEffects>);
   let state: DaemonState = emptyDaemonState(config);
   let restarts = 0;
   for (let cycle = 0; cycle < cycles; cycle++) {

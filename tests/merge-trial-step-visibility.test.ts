@@ -17,10 +17,10 @@ import { timedMergePorts } from '../src/daemon/trial-timings.js';
 import { defaultChildRun } from '../src/child-runner.js';
 import { until } from './helpers/until.js';
 import { firstParentHolds, runTrial, trialCheckoutPrefix, trialMerge } from '../src/merge-writer/trial.js';
-import type { MergePorts, MergeRecordEvent } from '../src/merge-writer/executor.js';
+import type { MergeRecordEvent } from '../src/merge-writer/executor.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Work } from '../src/model/work.js';
-import { base, cycleConfig, iso, sha, testStageItem, workLedger } from './helpers/merge-writer-cycle.js';
+import { base, cycleConfig, iso, mergePortsFixture, sha, testStageItem, workLedger } from './helpers/merge-writer-cycle.js';
 import type { Dashboard } from '../web/pages/dashboard.js';
 import WorkPage from '../web/pages/work.js';
 import { boardFromStatus } from '../src/model/board.js';
@@ -68,10 +68,8 @@ function harness(): StepHarness {
   const made: StepHarness = { work, state: emptyDaemonState(config), events: [], report: null, finish: null, trialError: null, advance: () => {}, step: async () => {} };
   const ledger = workLedger(work);
   let clock = start, settle: (() => void) | null = null;
-  const ports: MergePorts = {
-    baseBranch: 'main', now: () => clock,
-    fetch: async () => base,
-    merge: async () => ({ mergeSha: sha('merge'), files: ['src/app.ts'] }),
+  const ports = mergePortsFixture({
+    now: () => clock, merge: async () => ({ mergeSha: sha('merge'), files: ['src/app.ts'] }),
     trial: async (_mergeSha, _files, _picked, _baseTip, onStep, onTiming) => {
       let current: string | undefined, began = clock;
       const close = () => { if (current) onTiming?.(current, clock - began); };
@@ -81,12 +79,11 @@ function harness(): StepHarness {
       if (made.trialError) throw made.trialError;
       return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: ['src/app.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
     },
-    push: async () => 'pushed', holds: async () => false,
     record: async (target, event) => {
       made.events.push({ key: target.key, event });
       return ledger.record(target, event);
     },
-  };
+  });
   const reads: MergeWriterReads = { ...ports};
   const effects = { mergeWriter: reads, persist: async () => {} };
   made.advance = ms => { clock += ms; };
@@ -198,8 +195,7 @@ test('unit:trial-checkout-starts-promptly — the trial\'s checkout step starts 
   const work: Work[] = [item(repo.head, repo.baseTip)];
   const state = emptyDaemonState(config);
   const ledger = workLedger(work);
-  const ports: MergePorts = {
-    baseBranch: 'main', now: () => Date.now(),
+  const ports = mergePortsFixture({
     fetch: async () => repo.baseTip,
     merge: (mergeHead, mergeBase) => trialMerge(repo.git, { head: mergeHead, baseTip: mergeBase }).then(merged => ('conflict' in merged ? merged : { mergeSha: merged.mergeSha, files: ['src.ts'] })),
     trial: async (mergeSha, files, picked, _baseTip, onStep, onTiming) => {
@@ -209,13 +205,13 @@ test('unit:trial-checkout-starts-promptly — the trial\'s checkout step starts 
       });
       return { ...verdict, files: [...files], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
     },
-    push: async () => 'pushed', holds: candidate => firstParentHolds(repo.git, 'refs/heads/main', candidate),
+    holds: candidate => firstParentHolds(repo.git, 'refs/heads/main', candidate),
     record: async (target, event) => {
       if (event.kind === 'intent') takenAt.at = Date.parse(state.mergeWriter.inFlight?.startedAt ?? event.at);
       if (event.kind === 'trial-step' && !firstStepAt.at) firstStepAt.at = Date.parse(event.at);
       return ledger.record(target, event);
     },
-  };
+  });
   const reads: MergeWriterReads = { ...ports};
   const cycle = { state, effects: { mergeWriter: reads, persist: async () => {} }, now: () => Date.now(), snapshot: { work }, performed: [] } as unknown as Cycle;
   await mergeWriterStep(cycle);
@@ -262,11 +258,12 @@ test('integration:trial-step-timings — finished steps survive the flight and m
   assert.deepEqual(first.steps, [{ step: 'install', durationMs: 100 }, { step: 'build', durationMs: 300 }, { step: 'push', durationMs: 0 }]);
 
   let clock = start, duration = 0;
-  const ports = timedMergePorts({ baseBranch: 'main', fetch: async () => base,
-    merge: async (mergeHead, baseTip) => ({ mergeSha: sha(`merge:${mergeHead}:${baseTip}`), files: [] }), holds: async () => false, record: async () => {}, now: () => clock, trial: async (_sha, _files, _item, _base, step, timing) => {
-    step?.('build'); duration += 10; clock += duration; timing?.('build', duration); timing?.('tests: shard 1', 7);
-    return {} as never;
-  }, push: async () => { clock += 20; return 'pushed'; } } as MergePorts,
+  const ports = timedMergePorts(mergePortsFixture({
+    merge: async (mergeHead, baseTip) => ({ mergeSha: sha(`merge:${mergeHead}:${baseTip}`), files: [] }), now: () => clock,
+    trial: async (_sha, _files, _item, _base, step, timing) => {
+      step?.('build'); duration += 10; clock += duration; timing?.('build', duration); timing?.('tests: shard 1', 7);
+      return {} as never;
+    }, push: async () => { clock += 20; return 'pushed'; } }),
   made.state.mergeWriter, async () => {});
   const heads = [{ key: 'GY-1', head }, { key: 'GY-2', head: sha('second') }];
   for (let index = 0; index < 21; index++) {
@@ -346,15 +343,15 @@ test('integration:trial-step-timings — bound E2E success and failure have sepa
     }
     return defaultChildRun(command, args, options);
   }) as never;
-  const ports = timedMergePorts({ now: () => clock,
+  const ports = timedMergePorts(mergePortsFixture({ now: () => clock,
     trial: async (_sha, files, _item, _base, onStep, onTiming) => ({
       ...await runTrial({ root: repo.root, base: scratch, mergeSha, changedFiles: files,
         timeoutMs: 120_000, run, now: () => clock, retries: 0, e2eProofs: ['e2e:timed'],
         environment: { PATH: process.env.PATH! }, temporaryRoots: [scratch], checkoutRoots: [scratch],
         ...(onStep ? { onStep } : {}), ...(onTiming ? { onTiming } : {}),
-      }), files: [...files],
+      }), files: [...files], proofs: {},
     }),
-  } as MergePorts, state.mergeWriter, async () => {});
+  }), state.mergeWriter, async () => {});
   const heads = [{ key: 'GY-1', head: mergeSha }];
   for (const failure of [false, true]) {
     failed = failure;

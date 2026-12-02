@@ -1,4 +1,4 @@
-import { loopConfig, loopConfigWithToken } from './helpers/loop-fixture.js';
+import { loopConfig, loopConfigWithToken, loopEffects } from './helpers/loop-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { type WorkerProfile } from '../src/master/profiles.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { Launcher, runCycle } from '../src/daemon/cycle.js';
-import { type DaemonEffects } from '../src/daemon/effects.js';
 import { dispatchSort } from '../src/coordination.js';
 import type { Work } from '../src/model.js';
 import { workFixture } from './helpers/work-fixture.js';
@@ -30,13 +29,12 @@ async function launches(items: Work[], workers: number) {
   const master = loopConfig({ credentialFile: token, autoMerge: true, mergeMethod: 'merge', workers: Array.from({ length: workers }, (_, index) => profile(`worker-${index + 1}`, credential)) });
   let waiting = [...items];
   const cycles: string[][] = [];
-  const effects: DaemonEffects = {
-    agents: () => [], credentials: async list => Object.fromEntries(list.map(entry => [entry.name, { available: true, reason: null }])),
+  const effects = loopEffects({
+    credentials: async list => Object.fromEntries(list.map(entry => [entry.name, { available: true, reason: null }])),
     snapshot: async () => ({ work: waiting, now: iso(0) }),
-    closeSession: () => {}, persist: async () => {},
     // A launched item leaves the ready set, as a claimed lease takes it out of dispatch; its slot frees by the next cycle.
     dispatch: async item => { cycles.at(-1)!.push(item.key); waiting = waiting.filter(other => other.key !== item.key); },
-  };
+  });
   const state = emptyDaemonState(master), launcher = new Launcher();
   while (waiting.length && cycles.length < items.length) { cycles.push([]); await runCycle(master, state, effects, () => clock, launcher); await launcher.idle(); }
   return cycles;

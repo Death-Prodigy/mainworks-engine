@@ -11,9 +11,9 @@ import type { Engine } from '../src/engine.js';
 import { gitRunnerFor } from '../src/merge-writer/local-observation.js';
 import { runCycle } from '../src/daemon/cycle.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import { daemonEffects, type DaemonEffects } from '../src/daemon/effects.js';
+import { daemonEffects } from '../src/daemon/effects.js';
 import type { MasterConfig } from '../src/master/profiles.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { assertDispatchable } from '../src/master/dispatch.js';
 import { leaseCommands } from '../src/cli/lease.js';
 import { requestWorkerVerification } from '../src/cli/worker-verification.js';
@@ -119,14 +119,12 @@ async function cycle(work: Work[], options: { busy: boolean }) {
     return engine.execute(coordinator, command as never, id, data, randomUUID());
   };
   const production = daemonEffects(checkout, () => config, { snapshot: async () => ({ work, now: new Date().toISOString() }), mutate });
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work, now: new Date().toISOString() }),
-    agents: () => options.busy ? [{ name: 'gy-worker-1', pane_id: 'p-busy', agent_status: 'working' } as never] : [],
-    credentials: async () => ({}), closeSession: () => {},
+    agents: () => options.busy ? [{ name: 'gy-worker-1', pane_id: 'p-busy', agent_status: 'working' } as never] : [], herdr: undefined,
     dispatch: async (item: Work) => { launches.push(item.key); },
-    persist: async () => {},
     resubmit: production.resubmit!,
-  };
+  });
   await runCycle(config, state, effects, () => Date.now());
   return { state, posts, launches };
 }

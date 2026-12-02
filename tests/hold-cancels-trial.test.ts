@@ -3,10 +3,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mergeWriterIdle, mergeWriterStep, type MergeWriterReads } from '../src/daemon/cycle-merge-writer.js';
 import { emptyDaemonState } from '../src/daemon/state.js';
-import type { MergePorts } from '../src/merge-writer/executor.js';
 import type { Cycle } from '../src/daemon/cycle.js';
 import type { Work } from '../src/model/work.js';
-import { base, cycleConfig, sha, testStageItem, workLedger } from './helpers/merge-writer-cycle.js';
+import { cycleConfig, mergePortsFixture, testStageItem, workLedger } from './helpers/merge-writer-cycle.js';
 
 // GY-3728: holding an item ends its running merge trial the next cycle and frees its slot for the
 // next head; a held item is not trialled again until it is released.
@@ -19,10 +18,7 @@ const item = (key: string, ageMinutes: number) => testStageItem(key, ageMinutes,
 function harness(work: Work[], hang: string) {
   const trials: { key: string; signal: AbortSignal | undefined; finished: boolean }[] = [];
   const ledger = workLedger(work);
-  const ports: MergePorts = {
-    baseBranch: 'main', now: () => start,
-    fetch: async () => base,
-    merge: async (head, tip) => ({ mergeSha: sha(`merge:${tip}:${head}`), files: ['src/app.ts'] }),
+  const ports = mergePortsFixture({ now: () => start,
     trial: async (_mergeSha, _files, _item, _baseTip, _onStep, _onTiming, heads, _share, signal) => {
       const trial = { key: heads?.[0]?.key ?? '', signal, finished: false };
       trials.push(trial);
@@ -30,9 +26,7 @@ function harness(work: Work[], hang: string) {
       trial.finished = true;
       return { build: 'pass', tests: { passed: 1, failed: [], files: 1 }, durationMs: 1, logTail: '', files: ['src/app.ts'], proofs: { 'unit:item-works': { executed: 1, failed: 0 } } };
     },
-    push: async () => 'pushed', holds: async () => false,
-    record: ledger.record,
-  };
+    record: ledger.record });
   const reads: MergeWriterReads = { ...ports, parallel: 1, cores: 8 };
   const state = emptyDaemonState(config);
   const effects = { mergeWriter: reads, persist: async () => {}, rework: async () => {} };

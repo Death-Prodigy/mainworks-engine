@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { emptyDaemonState } from '../src/daemon/state.js';
 import { runCycle } from '../src/daemon/cycle.js';
-import type { DaemonEffects } from '../src/daemon/effects.js';
-import { loopConfig } from './helpers/loop-fixture.js';
+import { loopConfig, loopEffects } from './helpers/loop-fixture.js';
 import { NoHealthyAccountError } from '../src/master/environments.js';
 import { openHumanOnly } from '../src/model/human-request.js';
 import type { Work } from '../src/model.js';
@@ -41,14 +40,10 @@ async function fixture(launch: () => Promise<{ agentName: string; pane: string; 
   const launches: string[] = [], reports: { key: string; event: unknown }[] = [];
   let work = [refusedItem()];
   let now = Date.parse(at);
-  const effects: DaemonEffects = {
+  const effects = loopEffects({
     snapshot: async () => ({ work, now: new Date(now).toISOString() }),
     // The loop's master pane is still in Herdr, but the registry holds no live master session.
-    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }],
-    credentials: async () => ({}),
-    closeSession: () => {},
-    dispatch: async () => {},
-    persist: async () => {},
+    agents: () => [{ name: 'master', pane_id: 'pM', agent_status: 'idle' }], herdr: undefined,
     reportCapacity: async (item, event) => {
       reports.push({ key: item.key, event });
       const { event: _event, ...spent } = event;
@@ -59,7 +54,7 @@ async function fixture(launch: () => Promise<{ agentName: string; pane: string; 
       live: async () => [],
       launch: async handover => { launches.push(handover); return launch(); },
     },
-  };
+  });
   const state = emptyDaemonState(config);
   state.master = { ...state.master, agentName: 'master', pane: 'pM', startedAt: at };
   return { launches, reports, state, work: () => work, advance: (minutes: number) => { now += minutes * 60_000; }, now: () => now,

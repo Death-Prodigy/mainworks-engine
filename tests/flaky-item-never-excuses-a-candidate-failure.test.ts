@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mergeOne, type MergePorts, type MergeTrialRun } from '../src/merge-writer/executor.js';
+import { mergeOne, type MergeTrialRun } from '../src/merge-writer/executor.js';
 import type { Work } from '../src/model/work.js';
+import { mergePortsFixture } from './helpers/merge-writer-cycle.js';
 
 // GY-3881 AC-1: an open flaky-check item never excuses a failing file on its own. A file is
 // excused only when it also fails on the base tip (a known red); one that passes there is the
@@ -20,11 +21,10 @@ const candidateFor = (key: string, id: string) => ({
 async function merge(candidate: Work, flakyOpen: boolean, baseRed: boolean) {
   const run: MergeTrialRun = { build: 'pass', tests: { passed: 1, failed: [file], files: 2 }, durationMs: 1, logTail: '', files: ['tests/works.test.ts', file],
     proofs: { 'unit:works': { executed: 1, failed: 0 } }, ...(baseRed ? { base: { tip, files: [file], tests: ['flaky case'], cases: ['flaky case'] } } : {}) };
-  const ports: MergePorts = {
-    baseBranch: 'main', now: () => 0, fetch: async () => tip, holds: async () => false,
-    merge: async () => ({ mergeSha: sha('merge'), files: ['src/app.ts'] }), trial: async () => run, push: async () => 'pushed',
-    record: async () => {}, flaky: async check => flakyOpen && check === `test:${file}` ? flakyItem : null, note: async () => {},
-  };
+  const ports = mergePortsFixture({
+    now: () => 0, fetch: async () => tip, merge: async () => ({ mergeSha: sha('merge'), files: ['src/app.ts'] }), trial: async () => run,
+    flaky: async check => flakyOpen && check === `test:${file}` ? flakyItem : null, note: async () => {},
+  });
   return mergeOne(ports, candidate);
 }
 
