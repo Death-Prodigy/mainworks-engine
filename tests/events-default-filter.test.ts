@@ -68,7 +68,10 @@ test('unit:events-default-filter — the routine kinds the control plane writes 
   // Defaults and bounds of the read itself.
   assert.deepEqual(query(''), { work: null, kinds: [], since: null, until: null, cursor: null, limit: 300, order: 'desc', routine: 'exclude', payload: 'full', view: 'rows' });
   assert.equal(query('view=history&payload=details').view, 'history');
-  assert.match(eventHistorySql(query('payload=details')).text, /payload->'details' AS details/);
+  // A details read answers every kind from its own `details`, and a review verdict from its verdict (GY-4596).
+  const details = eventHistorySql(query('payload=details')).text;
+  assert.match(details, /ELSE payload->'details' END AS details/);
+  assert.match(details, /CASE WHEN kind='review\.verdict' THEN jsonb_build_object\('event', payload->'event', 'sha', payload->'sha', 'body', payload->'body'\)/);
   assert.doesNotMatch(eventHistorySql(query('payload=none')).text, /payload/);
   assert.deepEqual(query('kind=claim,submit&kind=rework').kinds, ['claim', 'submit', 'rework']);
   assert.throws(() => query('work=not-a-uuid'), /uuid|UUID|Invalid/);
